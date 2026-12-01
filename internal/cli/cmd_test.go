@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vulnfox-ai/cli/internal/image"
 )
 
 const testKey = "vf_abcdefghijklmnopqrstuvwxyz012345"
@@ -110,6 +114,17 @@ func newFake(t *testing.T) *fakeAPI {
 			"ecosystem": "npm", "name": "lodash", "version": "4.17.20", "id": "CVE-2021-23337",
 			"sev": "high", "kev": false, "status": "affected", "fixed": "4.17.21",
 		}}
+		if comps, ok := f.lastBody["components"].([]any); ok && len(comps) > 0 {
+			if s, _ := comps[0].(string); strings.HasPrefix(s, "pkg:deb/") {
+				js(w, map[string]any{"n_components": float64(len(comps)), "distros": []any{"Debian:12"}, "findings": []any{
+					map[string]any{"ecosystem": "Debian:12", "name": "openssl", "version": "3.0.11-1~deb12u2", "id": "CVE-2024-1",
+						"sev": "critical", "kev": false, "status": "affected", "fixed": "3.0.15-1~deb12u1", "unfixed": false},
+					map[string]any{"ecosystem": "Debian:12", "name": "glibc", "version": "2.36-9", "id": "CVE-2024-2",
+						"sev": "critical", "kev": false, "status": "affected", "fixed": nil, "unfixed": true},
+				}})
+				return
+			}
+		}
 		if f.lastBody["filename"] == "clean.txt" {
 			findings = []any{map[string]any{"id": "X", "sev": "critical", "kev": true, "status": "possible"}}
 		}
@@ -139,6 +154,9 @@ func newFake(t *testing.T) *fakeAPI {
 	return f
 }
 
+// fakeCatalog stands in for Syft.
+var fakeCatalog func(ctx context.Context, ref, platform string) (*image.Inventory, error)
+
 // run executes the CLI with args and returns stdout, stderr and the error.
 func run(t *testing.T, f *fakeAPI, env map[string]string, stdin string, args ...string) (string, string, error) {
 	t.Helper()
@@ -147,7 +165,8 @@ func run(t *testing.T, f *fakeAPI, env map[string]string, stdin string, args ...
 	for k, v := range env {
 		e[k] = v
 	}
-	root := NewRoot(Env{Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return e[k] }})
+	root := NewRoot(Env{Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return e[k] },
+		Catalog: fakeCatalog})
 	root.SetArgs(args)
 	err := root.Execute()
 	return out.String(), errb.String(), err
@@ -340,5 +359,59 @@ func TestMCPServe(t *testing.T) {
 	}
 	if json.Unmarshal([]byte(out), &m) != nil || m.ID != 7 || !strings.Contains(m.Error.Message, "401") {
 		t.Errorf("401 not turned into a JSON-RPC error: %s", out)
+	}
+}
+
+func TestScanImage(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	var seenRef, seenPlatform string
+	fakeCatalog = func(_ context.Context, ref, platform string) (*image.Inventory, error) {
+		seenRef, seenPlatform = ref, platform
+		if ref == "broken" {
+			return nil, fmt.Errorf("could not read image %s", ref)
+		}
+		purls := make([]string, 0, 12001)
+		for i := 0; i < 12001; i++ {
+			purls = append(purls, fmt.Sprintf("pkg:deb/debian/p%d@1.0?distro=debian-12", i))
+		}
+		return &image.Inventory{Ref: ref, Distro: "debian 12", PURLs: purls}, nil
+	}
+	t.Cleanup(func() { fakeCatalog = nil })
+	out, errOut, err := run(t, f, env, "", "scan", "--image", "debian:12", "--platform", "linux/arm64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenRef != "debian:12" || seenPlatform != "linux/arm64" || !strings.Contains(errOut, "debian:12") {
+		t.Errorf("catalog called with %q %q; stderr %q", seenRef, seenPlatform, errOut)
+	}
+	// 12001 purls → 3 batches of up to 5000; findings of every batch add up.
+	if c := f.lastBody["components"].([]any); len(c) != 2001 {
+		t.Errorf("last batch has %d components", len(c))
+	}
+	for _, want := range []string{"debian:12  (debian 12)", "Debian:12/openssl", "no fix yet", "12001 components, 6 findings", "3 without a fix"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	out, _, err = run(t, f, env, "", "scan", "--image", "debian:12", "--ignore-unfixed", "--fail-on", "critical", "--json")
+	var e *ExitError
+	if !errors.As(err, &e) || e.Code != 1 {
+		t.Errorf("critical fixable finding should fail: %v", err)
+	}
+	var res struct {
+		Counts        map[string]int
+		Findings      []map[string]any
+		HiddenUnfixed int    `json:"hidden_unfixed"`
+		ImageDistro   string `json:"image_distro"`
+	}
+	if json.Unmarshal([]byte(out), &res) != nil || len(res.Findings) != 3 || res.HiddenUnfixed != 3 || res.ImageDistro != "debian 12" {
+		t.Errorf("--json: %s", out)
+	}
+	if _, _, err := run(t, f, env, "", "scan", "--image", "broken"); err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Errorf("catalog error: %v", err)
+	}
+	if _, _, err := run(t, f, env, "", "scan", "--sbom-out", "x.json", "a.json"); !errors.As(err, &e) || e.Code != 2 {
+		t.Errorf("--sbom-out without --image: %v", err)
 	}
 }

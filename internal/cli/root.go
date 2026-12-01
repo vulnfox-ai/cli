@@ -16,6 +16,7 @@ import (
 
 	"github.com/vulnfox-ai/cli/internal/api"
 	"github.com/vulnfox-ai/cli/internal/config"
+	"github.com/vulnfox-ai/cli/internal/image"
 	"github.com/vulnfox-ai/cli/internal/ui"
 )
 
@@ -33,6 +34,8 @@ type Env struct {
 	Width int
 	// ReadSecret reads a line without echo (nil = read Stdin as is).
 	ReadSecret func() (string, error)
+	// Catalog builds an image inventory (nil = Syft, image.Catalog).
+	Catalog func(ctx context.Context, ref, platform string) (*image.Inventory, error)
 }
 
 // OSEnv is the real environment.
@@ -73,11 +76,15 @@ type app struct {
 	noColor bool
 	cfgDir  string
 	cfg     config.Config
+	catalog catalogFunc
 }
 
 // NewRoot builds the command tree.
 func NewRoot(env Env) *cobra.Command {
-	a := &app{env: env}
+	a := &app{env: env, catalog: env.Catalog}
+	if a.catalog == nil {
+		a.catalog = image.Catalog
+	}
 	root := &cobra.Command{
 		Use:           "vulnfox",
 		Short:         "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans",
