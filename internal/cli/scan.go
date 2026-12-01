@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -63,7 +64,7 @@ type scanResult struct {
 }
 
 func (a *app) scanCmd() *cobra.Command {
-	var failOn, platform, sbomOut string
+	var failOn, platform, sbomOut, sarifOut, summaryOut string
 	var purls, images []string
 	var ignoreUnfixed bool
 	c := &cobra.Command{
@@ -79,10 +80,13 @@ func (a *app) scanCmd() *cobra.Command {
 			"--fail-on exits with code 1 when an affected finding reaches the level: kev, critical\n" +
 			"(includes KEV), high, medium, low or any. Malicious packages always fail; \"possible\"\n" +
 			"findings (version could not be compared) never do. --ignore-unfixed hides findings that\n" +
-			"have no fixed version yet. Errors exit with code 2.",
+			"have no fixed version yet. Errors exit with code 2.\n\n" +
+			"For CI: --sarif-out writes SARIF 2.1.0 for GitHub code scanning and --summary-out a\n" +
+			"Markdown table (appended when it is $GITHUB_STEP_SUMMARY).",
 		Example: "  vulnfox scan package-lock.json\n  vulnfox scan go.mod requirements.txt --fail-on high\n" +
 			"  vulnfox scan --image nginx:1.27 --ignore-unfixed --fail-on critical\n" +
 			"  vulnfox scan --image docker-archive:app.tar --sbom-out app.cdx.json\n" +
+			"  vulnfox scan package-lock.json --sarif-out vulnfox.sarif --summary-out \"$GITHUB_STEP_SUMMARY\"\n" +
 			"  vulnfox scan --purl pkg:npm/lodash@4.17.20 --purl pkg:pypi/django@3.2.0",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !slices.Contains(failLevels, failOn) {
@@ -158,6 +162,19 @@ func (a *app) scanCmd() *cobra.Command {
 				slices.Sort(r.distros)
 				results = append(results, r)
 			}
+			if sarifOut != "" {
+				err := writeReport(sarifOut, false, func(w io.Writer) error { return writeSARIF(w, results, Version) })
+				if err != nil {
+					return &ExitError{2, err}
+				}
+			}
+			if summaryOut != "" {
+				appendTo := summaryOut == a.env.Getenv("GITHUB_STEP_SUMMARY")
+				err := writeReport(summaryOut, appendTo, func(w io.Writer) error { return writeSummary(w, results, a.lang) })
+				if err != nil {
+					return &ExitError{2, err}
+				}
+			}
 			if a.json {
 				if err := a.scanJSON(results); err != nil {
 					return err
@@ -178,6 +195,8 @@ func (a *app) scanCmd() *cobra.Command {
 	f.StringVar(&platform, "platform", "", "image platform, e.g. linux/arm64 (default: the image's or your machine's)")
 	f.StringVar(&sbomOut, "sbom-out", "", "also save the image inventory as a CycloneDX JSON SBOM")
 	f.BoolVar(&ignoreUnfixed, "ignore-unfixed", false, "hide findings with no fixed version yet")
+	f.StringVar(&sarifOut, "sarif-out", "", "also write the findings as SARIF 2.1.0 (GitHub code scanning)")
+	f.StringVar(&summaryOut, "summary-out", "", "also write a Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
 	return c
 }
 
