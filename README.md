@@ -51,6 +51,7 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
 | `vulnfox scan <file>… [--fail-on high]` | Check lockfiles, SBOMs or `--purl`s without saving anything |
+| `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
 | `vulnfox mcp serve` | MCP server over stdio for AI agents |
 
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
@@ -67,6 +68,21 @@ Supported: `package-lock.json`, `requirements.txt`, `poetry.lock`, `go.mod`, `Ge
 finding reached `--fail-on` (`kev`, `critical` (includes KEV), `high`, `medium`, `low`, `any`;
 malicious packages always count), `2` error. Findings marked *possible* (the version could not be
 compared) never fail the build.
+
+### Scan a container image
+
+```sh
+vulnfox scan --image nginx:1.27 --ignore-unfixed --fail-on critical
+vulnfox scan --image registry:ghcr.io/org/app:1.4 --platform linux/amd64
+vulnfox scan --image docker-archive:app.tar --sbom-out app.cdx.json
+```
+
+The image is read **locally** with [Syft](https://github.com/anchore/syft) (Docker or Podman
+daemon, a registry, or a `docker-archive:`/`oci-archive:` tar); only the list of package URLs is
+sent to VulnFox. OS packages are checked for Debian 11–13, Ubuntu 20.04–26.04 LTS, Alpine 3.19+
+and Red Hat 8–10 (UBI), plus the language packages found inside the image. Kernel packages are
+not checked (they are not part of a container). `--ignore-unfixed` hides findings the distro has
+not fixed yet; `--sbom-out` saves the inventory as CycloneDX JSON.
 
 ### MCP
 
