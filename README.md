@@ -52,6 +52,7 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
 | `vulnfox scan <file>… [--fail-on high]` | Check lockfiles, SBOMs or `--purl`s without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
+| `vulnfox webhook [add\|rm\|test\|rotate\|deliveries\|verify]` | Signed webhooks that receive your alerts as JSON |
 | `vulnfox mcp serve` | MCP server over stdio for AI agents |
 
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
@@ -69,6 +70,10 @@ finding reached `--fail-on` (`kev`, `critical` (includes KEV), `high`, `medium`,
 malicious packages always count), `2` error. Findings marked *possible* (the version could not be
 compared) never fail the build.
 
+`--sarif-out vulnfox.sarif` writes SARIF 2.1.0 for GitHub code scanning and `--summary-out
+"$GITHUB_STEP_SUMMARY"` adds a Markdown table to the job summary. On GitHub Actions, the
+[VulnFox action](https://github.com/vulnfox-ai/action) does all of this for you.
+
 ### Scan a container image
 
 ```sh
@@ -83,6 +88,19 @@ sent to VulnFox. OS packages are checked for Debian 11–13, Ubuntu 20.04–26.0
 and Red Hat 8–10 (UBI), plus the language packages found inside the image. Kernel packages are
 not checked (they are not part of a container). `--ignore-unfixed` hides findings the distro has
 not fixed yet; `--sbom-out` saves the inventory as CycloneDX JSON.
+
+### Webhooks
+
+```sh
+vulnfox webhook add https://example.com/vulnfox   # prints the secret (whsec_…) once
+vulnfox webhook test <id>
+vulnfox webhook verify --secret "$SECRET" --id msg_… --timestamp 1764590400 \
+  --signature 'v1,…' --body body.json
+```
+
+Every alert from your stacks and watchlist is POSTed as JSON as it happens. Signatures follow
+[Standard Webhooks](https://www.standardwebhooks.com), so its libraries verify them too.
+`verify` checks a captured delivery locally, to debug your receiver.
 
 ### MCP
 
