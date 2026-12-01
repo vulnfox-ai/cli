@@ -264,7 +264,9 @@ func (a *app) findings(fs []any) {
 		sev := str(f, "sev")
 		pkg := ui.Clean(str(f, "ecosystem") + "/" + str(f, "name"))
 		fixed := ui.Clean(str(f, "fixed"))
-		if fixed == "" {
+		if fixed == "" && f["unfixed"] == true && f["malicious"] != true {
+			fixed = ui.T(a.lang, "no_fix")
+		} else if fixed == "" {
 			fixed = "-"
 		}
 		st := str(f, "status")
