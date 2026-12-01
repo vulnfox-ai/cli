@@ -1,0 +1,366 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/vulnfox-ai/cli/internal/ui"
+)
+
+var cveRe = regexp.MustCompile(`(?i)^CVE-\d{4}-\d{4,}$`)
+
+func (a *app) searchCmd() *cobra.Command {
+	var limit int
+	c := &cobra.Command{
+		Use:     "search <text>",
+		Short:   "Search CVEs, advisories, incidents and news",
+		Example: "  vulnfox search log4j\n  vulnfox search fortios ssl vpn",
+		Args:    cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			q := strings.Join(args, " ")
+			var raw json.RawMessage
+			if err := a.client().Get(ctx(), "/search", url.Values{"q": {q}}, &raw); err != nil {
+				return a.explain(err)
+			}
+			if a.json {
+				return a.raw(&raw)
+			}
+			var res map[string]any
+			if err := json.Unmarshal(raw, &res); err != nil {
+				return err
+			}
+			t := ui.Table{Header: []string{
+				ui.T(a.lang, "col.type"), ui.T(a.lang, "col.id"), ui.T(a.lang, "col.sev"),
+				ui.T(a.lang, "col.cvss"), ui.T(a.lang, "col.kev"), ui.T(a.lang, "col.title"),
+			}}
+			for _, kind := range []string{"cve", "advisory", "incident", "news"} {
+				for i, it := range list(res, kind) {
+					if i >= limit {
+						break
+					}
+					m, _ := it.(map[string]any)
+					sev := str(m, "sev")
+					title := text(m["title"], a.lang)
+					if p := text(m["product"], a.lang); p != "" && kind == "cve" && !strings.Contains(title, p) {
+						title += " — " + p
+					}
+					if s := text(m["source"], a.lang); s != "" && kind != "cve" {
+						title = s + ": " + title
+					}
+					id := str(m, "id")
+					if kind == "news" || kind == "incident" {
+						id = str(m, "date")
+						if id == "" {
+							id = str(m, "published")
+						}
+						id = trimDate(id)
+					}
+					t.Add(ui.Cell{Text: ui.T(a.lang, "type."+kind), Dim: true}, ui.C(id),
+						ui.Cell{Text: ui.SevLabel(a.lang, sev), Sev: sev}, ui.C(cvssOrBlank(m)),
+						ui.Cell{Text: yes(truthy(m["kev"])), Sev: "kev"}, ui.C(title))
+				}
+			}
+			if len(t.Rows) == 0 {
+				a.printf("%s\n", ui.T(a.lang, "no_results"))
+				return nil
+			}
+			t.Render(a.out(), a.painter(), a.env.Width)
+			return nil
+		},
+	}
+	c.Flags().IntVarP(&limit, "limit", "n", 10, "max results per type")
+	return c
+}
+
+func cvssOrBlank(m map[string]any) string {
+	if _, ok := num(m, "cvss"); ok {
+		return cvssText(m, "cvss")
+	}
+	return ""
+}
+
+func trimDate(s string) string {
+	if len(s) >= 10 {
+		return s[:10]
+	}
+	return s
+}
+
+func (a *app) cveCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "cve <CVE-ID>",
+		Short:   "Show a CVE: severity, EPSS, KEV, fixed versions and what to do",
+		Example: "  vulnfox cve CVE-2021-44228\n  vulnfox cve cve-2024-3400 --json",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := strings.ToUpper(strings.TrimSpace(args[0]))
+			if !cveRe.MatchString(id) {
+				return fmt.Errorf("%q is not a CVE ID (CVE-YYYY-NNNN)", args[0])
+			}
+			var raw json.RawMessage
+			if err := a.client().Get(ctx(), "/cve/"+id, nil, &raw); err != nil {
+				return a.explain(err)
+			}
+			if a.json {
+				return a.raw(&raw)
+			}
+			var d map[string]any
+			if err := json.Unmarshal(raw, &d); err != nil {
+				return err
+			}
+			a.showCVE(d)
+			return nil
+		},
+	}
+}
+
+func (a *app) showCVE(d map[string]any) {
+	p, l := a.painter(), a.lang
+	un := obj(d, "untrusted")
+	ai := obj(un, "ai")
+	aiLang := obj(ai, l)
+	rem := obj(ai, "remediation")
+	kev := obj(d, "kev")
+	title := text(aiLang["untrusted_title"], l)
+	if title == "" {
+		title = text(obj(un, "kev")["name"], l)
+	}
+	sev := str(d, "severity")
+	a.printf("%s  %s\n", p.Bold(str(d, "id")), p.Sev(sev, ui.SevLabel(l, sev)))
+	if title != "" {
+		a.printf("%s\n", title)
+	}
+	a.printf("\n")
+	line := func(label, value string) {
+		if value != "" {
+			a.printf("  %-22s %s\n", p.Dim(label), value)
+		}
+	}
+	if cv := obj(d, "cvss"); cv != nil {
+		line("CVSS", fmt.Sprintf("%s  %s", cvssText(cv, "score"), p.Dim(str(cv, "vector"))))
+	}
+	if ep := obj(d, "epss"); ep != nil {
+		s, _ := num(ep, "score")
+		pc, _ := num(ep, "percentile")
+		line(ui.T(l, "epss"), fmt.Sprintf("%.1f%% (p%.0f)", s*100, pc*100))
+	}
+	if kev != nil {
+		v := p.Sev("kev", str(kev, "date_added"))
+		if kev["ransomware"] == true {
+			v += ", " + p.Sev("kev", ui.T(l, "ransomware"))
+		}
+		line(ui.T(l, "kev_added"), v)
+	}
+	if auth, ok := d["auth"].(bool); ok {
+		if auth {
+			line("Auth", ui.T(l, "needs_auth"))
+		} else {
+			line("Auth", ui.T(l, "no_auth"))
+		}
+	}
+	line(ui.T(l, "published"), trimDate(str(d, "published")))
+	prod := strings.TrimSpace(text(un["vendor_name"], l) + " " + text(un["product_name"], l))
+	line(ui.T(l, "product"), prod)
+	if fx := list(rem, "fixed_versions"); len(fx) > 0 {
+		vs := make([]string, 0, len(fx))
+		for _, v := range fx {
+			if s, ok := v.(string); ok {
+				vs = append(vs, ui.Clean(s))
+			}
+		}
+		line(ui.T(l, "fix"), strings.Join(vs, ", "))
+	}
+	summary := text(aiLang["untrusted_summary"], l)
+	if summary == "" {
+		summary = text(un["desc_en"], l)
+	}
+	action := text(rem["untrusted_action_"+l], l)
+	if action == "" {
+		action = text(obj(un, "kev")["action"], l)
+	}
+	if summary != "" || action != "" {
+		a.printf("\n%s\n", p.Dim(ui.T(l, "untrusted")))
+	}
+	if summary != "" {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "summary")), wrap(summary, a.wrapWidth()))
+	}
+	if action != "" {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "action")), wrap(action, a.wrapWidth()))
+	}
+	a.printf("\n%s %s/%s/cve/%s/\n", p.Dim(ui.T(l, "more")+":"), a.site(), l, str(d, "id"))
+}
+
+func (a *app) wrapWidth() int {
+	if a.env.Width > 20 {
+		return min(a.env.Width, 100)
+	}
+	return 100
+}
+
+// wrap breaks s into lines of at most w runes, on spaces.
+func wrap(s string, w int) string {
+	var b strings.Builder
+	n := 0
+	for i, word := range strings.Fields(s) {
+		l := len([]rune(word))
+		if i > 0 {
+			if n+1+l > w {
+				b.WriteByte('\n')
+				n = 0
+			} else {
+				b.WriteByte(' ')
+				n++
+			}
+		}
+		b.WriteString(word)
+		n += l
+	}
+	return b.String()
+}
+
+func (a *app) kevCmd() *cobra.Command {
+	var days, limit int
+	var vendor string
+	c := &cobra.Command{
+		Use:     "kev",
+		Short:   "Latest CVEs added to CISA KEV (exploited in the wild)",
+		Example: "  vulnfox kev\n  vulnfox kev --days 30 --vendor fortinet",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var res struct {
+				Items []map[string]any `json:"items"`
+			}
+			if err := a.client().Get(ctx(), "/kev", nil, &res); err != nil {
+				return a.explain(err)
+			}
+			since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+			v := strings.ToLower(strings.TrimSpace(vendor))
+			var items []map[string]any
+			for _, it := range res.Items {
+				if str(it, "kev") < since {
+					continue
+				}
+				if v != "" && !matchVendor(it, v) {
+					continue
+				}
+				items = append(items, it)
+			}
+			sort.SliceStable(items, func(i, j int) bool { return str(items[i], "kev") > str(items[j], "kev") })
+			if len(items) > limit {
+				items = items[:limit]
+			}
+			if a.json {
+				return a.raw(map[string]any{"days": days, "total": len(items), "items": items})
+			}
+			if len(items) == 0 {
+				a.printf("%s\n", ui.T(a.lang, "no_results"))
+				return nil
+			}
+			t := ui.Table{Header: []string{
+				ui.T(a.lang, "col.added"), ui.T(a.lang, "col.id"), ui.T(a.lang, "col.cvss"),
+				ui.T(a.lang, "col.vendor"), ui.T(a.lang, "col.title"),
+			}}
+			for _, it := range items {
+				un := obj(it, "untrusted")
+				rw := ""
+				if truthy(it["rw"]) {
+					rw = " [ransomware]"
+				}
+				t.Add(ui.C(str(it, "kev")), ui.Cell{Text: str(it, "id"), Sev: "kev"}, ui.C(cvssText(it, "cvss")),
+					ui.C(text(un["vendor"], a.lang)), ui.C(text(un["name"], a.lang)+rw))
+			}
+			t.Render(a.out(), a.painter(), a.env.Width)
+			return nil
+		},
+	}
+	c.Flags().IntVar(&days, "days", 7, "added in the last N days")
+	c.Flags().StringVar(&vendor, "vendor", "", "only this vendor (e.g. fortinet)")
+	c.Flags().IntVarP(&limit, "limit", "n", 50, "max rows")
+	return c
+}
+
+func matchVendor(it map[string]any, v string) bool {
+	for _, x := range list(it, "vendors") {
+		if s, _ := x.(string); strings.EqualFold(s, v) {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(text(obj(it, "untrusted")["vendor"], "en")), v)
+}
+
+func (a *app) advisoriesCmd() *cobra.Command {
+	var distros, exploited bool
+	var source string
+	var limit int
+	c := &cobra.Command{
+		Use:     "advisories",
+		Aliases: []string{"bulletins"},
+		Short:   "Vendor and CERT security advisories (or Linux distros with --distros)",
+		Example: "  vulnfox advisories --exploited\n  vulnfox advisories --source msrc\n  vulnfox advisories --distros",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			path := "/advisories"
+			if distros {
+				path += "/distros"
+			}
+			var res struct {
+				Sources map[string]any   `json:"sources"`
+				Items   []map[string]any `json:"items"`
+			}
+			if err := a.client().Get(ctx(), path, nil, &res); err != nil {
+				return a.explain(err)
+			}
+			var items []map[string]any
+			for _, it := range res.Items {
+				if exploited && !truthy(it["exploited"]) && !truthy(it["kev"]) {
+					continue
+				}
+				if source != "" && !strings.EqualFold(str(it, "source"), source) {
+					continue
+				}
+				items = append(items, it)
+				if len(items) >= limit {
+					break
+				}
+			}
+			if a.json {
+				return a.raw(map[string]any{"total": len(items), "items": items})
+			}
+			if len(items) == 0 {
+				a.printf("%s\n", ui.T(a.lang, "no_results"))
+				return nil
+			}
+			t := ui.Table{Header: []string{
+				ui.T(a.lang, "col.date"), ui.T(a.lang, "col.source"), ui.T(a.lang, "col.sev"),
+				ui.T(a.lang, "col.cves"), ui.T(a.lang, "col.exploited"), ui.T(a.lang, "col.id"),
+				ui.T(a.lang, "col.title"),
+			}}
+			for _, it := range items {
+				sev := str(it, "severity")
+				ex := ""
+				if n, _ := num(it, "exploited"); n > 0 {
+					ex = fmt.Sprintf("%.0f", n)
+				}
+				cves, _ := num(it, "cves")
+				t.Add(ui.C(trimDate(str(it, "published"))), ui.C(ui.Clean(str(it, "name"))),
+					ui.Cell{Text: ui.SevLabel(a.lang, sev), Sev: sev}, ui.C(fmt.Sprintf("%.0f", cves)),
+					ui.Cell{Text: ex, Sev: "kev"}, ui.C(ui.Clean(str(it, "id"))),
+					ui.C(text(obj(it, "untrusted")["title"], a.lang)))
+			}
+			t.Render(a.out(), a.painter(), a.env.Width)
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&distros, "distros", false, "Red Hat and SUSE advisories (last 14 days)")
+	c.Flags().BoolVar(&exploited, "exploited", false, "only advisories with exploited CVEs")
+	c.Flags().StringVar(&source, "source", "", "only this source (msrc, cisco, fortinet, redhat, suse…)")
+	c.Flags().IntVarP(&limit, "limit", "n", 30, "max rows")
+	return c
+}

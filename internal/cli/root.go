@@ -1,0 +1,275 @@
+// Package cli holds the vulnfox commands.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/vulnfox-ai/cli/internal/api"
+	"github.com/vulnfox-ai/cli/internal/config"
+	"github.com/vulnfox-ai/cli/internal/ui"
+)
+
+// Version is set at build time (-ldflags "-X github.com/vulnfox-ai/cli/internal/cli.Version=…").
+var Version = "dev"
+
+// Env is everything the commands touch outside the process, so tests can fake it.
+type Env struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Getenv func(string) string
+	// TTY reports whether Stdout is a terminal (colors, width) and Width its columns.
+	TTY   bool
+	Width int
+	// ReadSecret reads a line without echo (nil = read Stdin as is).
+	ReadSecret func() (string, error)
+}
+
+// OSEnv is the real environment.
+func OSEnv() Env {
+	e := Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Getenv: os.Getenv}
+	if fd := int(os.Stdout.Fd()); term.IsTerminal(fd) {
+		e.TTY = true
+		if w, _, err := term.GetSize(fd); err == nil {
+			e.Width = w
+		}
+	}
+	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
+		e.ReadSecret = func() (string, error) {
+			b, err := term.ReadPassword(fd)
+			fmt.Fprintln(os.Stderr)
+			return string(b), err
+		}
+	}
+	return e
+}
+
+// ExitError carries a process exit code (1 = findings at --fail-on, 2 = error).
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string { return e.Err.Error() }
+func (e *ExitError) Unwrap() error { return e.Err }
+
+type app struct {
+	env     Env
+	lang    string
+	json    bool
+	apiFlag string
+	keyFlag string
+	langArg string
+	noColor bool
+	cfgDir  string
+	cfg     config.Config
+}
+
+// NewRoot builds the command tree.
+func NewRoot(env Env) *cobra.Command {
+	a := &app{env: env}
+	root := &cobra.Command{
+		Use:           "vulnfox",
+		Short:         "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans",
+		Long:          "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans.\n\nPublic commands work without a key. Account commands need an API key: create it at https://vulnfox.ai/app/ and run `vulnfox auth login` (or export VULNFOX_KEY).",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Version:       Version,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			return a.init()
+		},
+	}
+	root.SetIn(env.Stdin)
+	root.SetOut(env.Stdout)
+	root.SetErr(env.Stderr)
+	f := root.PersistentFlags()
+	f.BoolVar(&a.json, "json", false, "print the raw JSON answer")
+	f.StringVar(&a.langArg, "lang", "", "es or en (default: from $LANG)")
+	f.StringVar(&a.apiFlag, "api", "", "API base URL (default $VULNFOX_API or "+api.DefaultBase+")")
+	f.StringVar(&a.keyFlag, "key", "", "API key (default $VULNFOX_KEY or the saved one)")
+	f.BoolVar(&a.noColor, "no-color", false, "disable colors (also $NO_COLOR)")
+	root.AddCommand(
+		a.authCmd(), a.searchCmd(), a.cveCmd(), a.kevCmd(), a.advisoriesCmd(),
+		a.watchCmd(), a.stackCmd(), a.scanCmd(), a.mcpCmd(), a.versionCmd(),
+	)
+	return root
+}
+
+func (a *app) init() error {
+	a.lang = ui.Lang(a.langArg, a.env.Getenv)
+	dir, err := config.Dir(a.env.Getenv)
+	if err != nil {
+		return err
+	}
+	a.cfgDir = dir
+	a.cfg, err = config.Load(dir)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", dir, err)
+	}
+	return nil
+}
+
+// base is the API base URL: --api, $VULNFOX_API, saved config, production.
+func (a *app) base() string {
+	for _, v := range []string{a.apiFlag, a.env.Getenv("VULNFOX_API"), a.cfg.API} {
+		if v != "" {
+			return strings.TrimRight(v, "/")
+		}
+	}
+	return api.DefaultBase
+}
+
+// key is the API key and where it came from.
+func (a *app) key() (string, string) {
+	if a.keyFlag != "" {
+		return a.keyFlag, "--key"
+	}
+	if k := a.env.Getenv("VULNFOX_KEY"); k != "" {
+		return k, "VULNFOX_KEY"
+	}
+	if a.cfg.Key != "" {
+		return a.cfg.Key, a.cfgDir
+	}
+	return "", ""
+}
+
+// site is the web site behind the API (https://api.vulnfox.ai/v1 → https://vulnfox.ai).
+func (a *app) site() string {
+	u, err := url.Parse(a.base())
+	if err != nil {
+		return "https://vulnfox.ai"
+	}
+	u.Host = strings.TrimPrefix(u.Host, "api.")
+	u.Path = strings.TrimSuffix(u.Path, "/v1")
+	return u.String()
+}
+
+func (a *app) client() *api.Client {
+	k, _ := a.key()
+	return api.New(a.base(), k, Version)
+}
+
+// keyed returns a client that has a key, or a friendly error.
+func (a *app) keyed() (*api.Client, error) {
+	c := a.client()
+	if c.Key == "" {
+		return nil, fmt.Errorf(ui.T(a.lang, "no_key"), a.site())
+	}
+	return c, nil
+}
+
+func (a *app) painter() ui.Painter {
+	on := a.env.TTY && !a.noColor && a.env.Getenv("NO_COLOR") == "" && a.env.Getenv("TERM") != "dumb"
+	return ui.Painter{On: on}
+}
+
+func (a *app) out() io.Writer { return a.env.Stdout }
+
+func (a *app) printf(format string, args ...any) { fmt.Fprintf(a.env.Stdout, format, args...) }
+
+// raw prints a JSON value indented.
+func (a *app) raw(v any) error {
+	if r, ok := v.(*json.RawMessage); ok {
+		var x any
+		if err := json.Unmarshal(*r, &x); err != nil {
+			return err
+		}
+		v = x
+	}
+	enc := json.NewEncoder(a.env.Stdout)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+// explain turns API errors into something actionable.
+func (a *app) explain(err error) error {
+	var e *api.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	switch e.Status {
+	case 401:
+		return fmt.Errorf("%w: %s", e, fmt.Sprintf(ui.T(a.lang, "no_key"), a.site()))
+	case 429:
+		return fmt.Errorf("%w: rate limited, retry in %d s", e, e.RetryAfter)
+	}
+	return err
+}
+
+func ctx() context.Context { return context.Background() }
+
+// str reads a string field from decoded JSON.
+func str(m map[string]any, k string) string {
+	s, _ := m[k].(string)
+	return s
+}
+
+func num(m map[string]any, k string) (float64, bool) {
+	f, ok := m[k].(float64)
+	return f, ok
+}
+
+func obj(m map[string]any, k string) map[string]any {
+	o, _ := m[k].(map[string]any)
+	return o
+}
+
+func list(m map[string]any, k string) []any {
+	l, _ := m[k].([]any)
+	return l
+}
+
+// text picks the right language from a string or {"es":…, "en":…}, cleaned for the terminal.
+func text(v any, lang string) string {
+	switch t := v.(type) {
+	case string:
+		return ui.Clean(t)
+	case map[string]any:
+		if s, ok := t[lang].(string); ok && s != "" {
+			return ui.Clean(s)
+		}
+		if s, ok := t["en"].(string); ok {
+			return ui.Clean(s)
+		}
+	}
+	return ""
+}
+
+func cvssText(m map[string]any, k string) string {
+	if f, ok := num(m, k); ok {
+		return fmt.Sprintf("%.1f", f)
+	}
+	return "-"
+}
+
+func yes(b bool) string {
+	if b {
+		return "KEV"
+	}
+	return ""
+}
+
+func truthy(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		return t != ""
+	case float64:
+		return t != 0
+	case map[string]any:
+		return len(t) > 0
+	}
+	return false
+}
