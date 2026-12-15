@@ -1,6 +1,12 @@
 package api
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 func TestMCPURL(t *testing.T) {
 	cases := map[string]string{
@@ -13,5 +19,49 @@ func TestMCPURL(t *testing.T) {
 		if got := MCPURL(in); got != want {
 			t.Errorf("MCPURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestWalkFollowsCursorAndDropsRepeats(t *testing.T) {
+	pages := map[string]string{
+		"":   `{"total":5,"items":[{"id":"a"},{"id":"b"}],"next_cursor":"c1"}`,
+		"c1": `{"total":5,"items":[{"id":"b"},{"id":"c"}],"next_cursor":"c2"}`,
+		"c2": `{"total":5,"items":[{"id":"d"}],"next_cursor":null}`,
+	}
+	var limits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limits = append(limits, r.URL.Query().Get("limit"))
+		_, _ = w.Write([]byte(pages[r.URL.Query().Get("cursor")]))
+	}))
+	defer srv.Close()
+	var got []string
+	err := New(srv.URL, "k", "t").Walk(context.Background(), "/kev", nil, 10, func(rows []map[string]any) bool {
+		for _, r := range rows {
+			got = append(got, r["id"].(string))
+		}
+		return true
+	})
+	if err != nil || strings.Join(got, ",") != "a,b,c,d" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if strings.Join(limits, ",") != "100,100,100" {
+		t.Fatalf("limits %v", limits)
+	}
+}
+
+func TestWalkStopsAndReadsOldUnpagedAnswers(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"items":[{"id":"a"},{"id":"b"}]}`))
+	}))
+	defer srv.Close()
+	n := 0
+	err := New(srv.URL, "", "t").Walk(context.Background(), "/kev", nil, 10, func(rows []map[string]any) bool {
+		n += len(rows)
+		return true
+	})
+	if err != nil || n != 2 || calls != 1 {
+		t.Fatalf("n=%d calls=%d err=%v", n, calls, err)
 	}
 }
