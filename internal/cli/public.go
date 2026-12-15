@@ -234,23 +234,26 @@ func (a *app) kevCmd() *cobra.Command {
 		Example: "  vulnfox kev\n  vulnfox kev --days 30 --vendor fortinet",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var res struct {
-				Items []map[string]any `json:"items"`
-			}
-			if err := a.client().Get(ctx(), "/kev", nil, &res); err != nil {
-				return a.explain(err)
-			}
 			since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
 			v := strings.ToLower(strings.TrimSpace(vendor))
 			var items []map[string]any
-			for _, it := range res.Items {
-				if str(it, "kev") < since {
-					continue
+			// Pages come newest first: stop at the first page that reaches past --days.
+			err := a.client().Walk(ctx(), "/kev", nil, maxPages, func(rows []map[string]any) bool {
+				older := false
+				for _, it := range rows {
+					if str(it, "kev") < since {
+						older = true
+						continue
+					}
+					if v != "" && !matchVendor(it, v) {
+						continue
+					}
+					items = append(items, it)
 				}
-				if v != "" && !matchVendor(it, v) {
-					continue
-				}
-				items = append(items, it)
+				return !older
+			})
+			if err != nil {
+				return a.explain(err)
 			}
 			sort.SliceStable(items, func(i, j int) bool { return str(items[i], "kev") > str(items[j], "kev") })
 			if len(items) > limit {
@@ -286,6 +289,10 @@ func (a *app) kevCmd() *cobra.Command {
 	return c
 }
 
+// maxPages bounds a list walk (100 rows per page): enough for any filter on the public lists
+// without paging through everything for a rare match.
+const maxPages = 30
+
 func matchVendor(it map[string]any, v string) bool {
 	for _, x := range list(it, "vendors") {
 		if s, _ := x.(string); strings.EqualFold(s, v) {
@@ -310,25 +317,24 @@ func (a *app) advisoriesCmd() *cobra.Command {
 			if distros {
 				path += "/distros"
 			}
-			var res struct {
-				Sources map[string]any   `json:"sources"`
-				Items   []map[string]any `json:"items"`
-			}
-			if err := a.client().Get(ctx(), path, nil, &res); err != nil {
-				return a.explain(err)
-			}
 			var items []map[string]any
-			for _, it := range res.Items {
-				if exploited && !truthy(it["exploited"]) && !truthy(it["kev"]) {
-					continue
+			err := a.client().Walk(ctx(), path, nil, maxPages, func(rows []map[string]any) bool {
+				for _, it := range rows {
+					if exploited && !truthy(it["exploited"]) && !truthy(it["kev"]) {
+						continue
+					}
+					if source != "" && !strings.EqualFold(str(it, "source"), source) {
+						continue
+					}
+					items = append(items, it)
+					if len(items) >= limit {
+						return false
+					}
 				}
-				if source != "" && !strings.EqualFold(str(it, "source"), source) {
-					continue
-				}
-				items = append(items, it)
-				if len(items) >= limit {
-					break
-				}
+				return true
+			})
+			if err != nil {
+				return a.explain(err)
 			}
 			if a.json {
 				return a.raw(map[string]any{"total": len(items), "items": items})

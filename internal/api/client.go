@@ -140,3 +140,45 @@ func MCPURL(base string) string {
 	u.Path = strings.TrimSuffix(u.Path, "/v1") + "/mcp"
 	return u.String()
 }
+
+// PageSize is the page asked for when walking a list (the API allows up to 100).
+const PageSize = 100
+
+// Walk reads a list route page by page, following next_cursor, and calls fn with the new rows
+// of each page. A row whose id was already seen is dropped: the API is a live listing and a row
+// whose date was corrected upstream can come again. fn returns false to stop. It stops by
+// itself after maxPages pages. An old unpaged answer (no next_cursor) is a single page.
+func (c *Client) Walk(ctx context.Context, path string, query url.Values, maxPages int,
+	fn func(rows []map[string]any) bool) error {
+	q := url.Values{}
+	for k, v := range query {
+		q[k] = v
+	}
+	q.Set("limit", strconv.Itoa(PageSize))
+	seen := map[string]bool{}
+	for page := 0; page < maxPages; page++ {
+		var res struct {
+			Items      []map[string]any `json:"items"`
+			NextCursor *string          `json:"next_cursor"`
+		}
+		if err := c.Get(ctx, path, q, &res); err != nil {
+			return err
+		}
+		rows := make([]map[string]any, 0, len(res.Items))
+		for _, it := range res.Items {
+			id, _ := it["id"].(string)
+			if id != "" {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+			}
+			rows = append(rows, it)
+		}
+		if !fn(rows) || res.NextCursor == nil || *res.NextCursor == "" {
+			return nil
+		}
+		q.Set("cursor", *res.NextCursor)
+	}
+	return nil
+}
