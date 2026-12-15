@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,5 +64,21 @@ func TestWalkStopsAndReadsOldUnpagedAnswers(t *testing.T) {
 	})
 	if err != nil || n != 2 || calls != 1 {
 		t.Fatalf("n=%d calls=%d err=%v", n, calls, err)
+	}
+}
+
+func TestWalkReportsTruncation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + r.URL.Query().Get("cursor") + `x"}],"next_cursor":"n` + r.URL.Query().Get("cursor") + `"}`))
+	}))
+	defer srv.Close()
+	n := 0
+	err := New(srv.URL, "", "t").Walk(context.Background(), "/kev", nil, 3, func(rows []map[string]any) bool {
+		n += len(rows)
+		return true
+	})
+	var tr *ErrTruncated
+	if !errors.As(err, &tr) || tr.Pages != 3 || n != 3 {
+		t.Fatalf("n=%d err=%v", n, err)
 	}
 }

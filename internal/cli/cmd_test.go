@@ -415,3 +415,64 @@ func TestScanImage(t *testing.T) {
 		t.Errorf("--sbom-out without --image: %v", err)
 	}
 }
+
+// pagedKEV serves /v1/kev in pages of 2 (newest first unless swap) and counts the requests.
+func pagedKEV(t *testing.T, rows []string, swap bool) (string, *int) {
+	t.Helper()
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		start := 0
+		fmt.Sscan(r.URL.Query().Get("cursor"), &start)
+		end := min(start+2, len(rows))
+		var items []map[string]any
+		for i, d := range rows[start:end] {
+			items = append(items, map[string]any{"id": fmt.Sprintf("CVE-2026-%d", start+i+1), "kev": d})
+		}
+		if swap && start == 2 {
+			items[0], items[1] = items[1], items[0]
+		}
+		res := map[string]any{"items": items, "next_cursor": nil}
+		if end < len(rows) {
+			res["next_cursor"] = fmt.Sprint(end)
+		}
+		json.NewEncoder(w).Encode(res)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1", &calls
+}
+
+func runAt(t *testing.T, base string, args ...string) (string, string, error) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	e := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "VULNFOX_API": base, "LANG": "en_US.UTF-8"}
+	root := NewRoot(Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return e[k] }})
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), errb.String(), err
+}
+
+func TestKEVPagesStopOnlyWhenOrderHolds(t *testing.T) {
+	d := func(n int) string { return time.Now().UTC().AddDate(0, 0, -n).Format("2006-01-02") }
+	rows := []string{d(1), d(2), d(20), d(21), d(22), d(23)}
+	base, calls := pagedKEV(t, rows, false)
+	out, _, err := runAt(t, base, "kev", "--days", "7", "--json")
+	if err != nil || *calls != 2 || !strings.Contains(out, `"total": 2`) {
+		t.Fatalf("ordered: calls=%d err=%v\n%s", *calls, err, out)
+	}
+	base, calls = pagedKEV(t, rows, true) // page 2 out of order: must read everything
+	_, _, err = runAt(t, base, "kev", "--days", "7", "--json")
+	if err != nil || *calls != 3 {
+		t.Fatalf("unordered: calls=%d err=%v", *calls, err)
+	}
+}
+
+func TestKEVTruncationIsNeverSilent(t *testing.T) {
+	d := time.Now().UTC().Format("2006-01-02")
+	base, calls := pagedKEV(t, []string{d, d, d, d, d, d}, false)
+	out, errOut, err := runAt(t, base, "kev", "--days", "7", "--max-pages", "2", "--json")
+	if err != nil || *calls != 2 || !strings.Contains(out, `"truncated": true`) ||
+		!strings.Contains(errOut, "--max-pages 4") {
+		t.Fatalf("calls=%d err=%v\nout=%s\nerr=%s", *calls, err, out, errOut)
+	}
+}
