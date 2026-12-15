@@ -144,10 +144,19 @@ func MCPURL(base string) string {
 // PageSize is the page asked for when walking a list (the API allows up to 100).
 const PageSize = 100
 
+// ErrTruncated means Walk hit its page limit while the list still had more pages: the rows
+// read so far are only part of the answer.
+type ErrTruncated struct{ Pages int }
+
+func (e *ErrTruncated) Error() string {
+	return fmt.Sprintf("list truncated after %d pages", e.Pages)
+}
+
 // Walk reads a list route page by page, following next_cursor, and calls fn with the new rows
 // of each page. A row whose id was already seen is dropped: the API is a live listing and a row
-// whose date was corrected upstream can come again. fn returns false to stop. It stops by
-// itself after maxPages pages. An old unpaged answer (no next_cursor) is a single page.
+// whose date was corrected upstream can come again. fn returns false to stop. If maxPages pages
+// were read and there are more, it returns *ErrTruncated (never a silent cut). An old unpaged
+// answer (no next_cursor) is a single page.
 func (c *Client) Walk(ctx context.Context, path string, query url.Values, maxPages int,
 	fn func(rows []map[string]any) bool) error {
 	q := url.Values{}
@@ -180,5 +189,5 @@ func (c *Client) Walk(ctx context.Context, path string, query url.Values, maxPag
 		}
 		q.Set("cursor", *res.NextCursor)
 	}
-	return nil
+	return &ErrTruncated{Pages: maxPages}
 }

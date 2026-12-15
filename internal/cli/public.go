@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/vulnfox-ai/cli/internal/api"
 	"github.com/vulnfox-ai/cli/internal/ui"
 )
 
@@ -226,7 +228,7 @@ func wrap(s string, w int) string {
 }
 
 func (a *app) kevCmd() *cobra.Command {
-	var days, limit int
+	var days, limit, maxPages int
 	var vendor string
 	c := &cobra.Command{
 		Use:     "kev",
@@ -237,11 +239,19 @@ func (a *app) kevCmd() *cobra.Command {
 			since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
 			v := strings.ToLower(strings.TrimSpace(vendor))
 			var items []map[string]any
-			// Pages come newest first: stop at the first page that reaches past --days.
+			// The API sorts by KEV date, newest first: once a page reaches past --days the rest
+			// is older. That is checked, not assumed: if any row comes out of order (an old
+			// server, a date corrected between pages), it keeps reading to the end.
+			ordered, last := true, "9999-99-99"
 			err := a.client().Walk(ctx(), "/kev", nil, maxPages, func(rows []map[string]any) bool {
 				older := false
 				for _, it := range rows {
-					if str(it, "kev") < since {
+					d := str(it, "kev")
+					if d > last {
+						ordered = false
+					}
+					last = d
+					if d < since {
 						older = true
 						continue
 					}
@@ -250,17 +260,18 @@ func (a *app) kevCmd() *cobra.Command {
 					}
 					items = append(items, it)
 				}
-				return !older
+				return !(older && ordered)
 			})
+			truncated, err := a.partial(err, maxPages)
 			if err != nil {
-				return a.explain(err)
+				return err
 			}
 			sort.SliceStable(items, func(i, j int) bool { return str(items[i], "kev") > str(items[j], "kev") })
 			if len(items) > limit {
 				items = items[:limit]
 			}
 			if a.json {
-				return a.raw(map[string]any{"days": days, "total": len(items), "items": items})
+				return a.raw(map[string]any{"days": days, "total": len(items), "items": items, "truncated": truncated})
 			}
 			if len(items) == 0 {
 				a.printf("%s\n", ui.T(a.lang, "no_results"))
@@ -284,14 +295,29 @@ func (a *app) kevCmd() *cobra.Command {
 		},
 	}
 	c.Flags().IntVar(&days, "days", 7, "added in the last N days")
+	c.Flags().IntVar(&maxPages, "max-pages", defaultMaxPages, "stop after N pages of 100 rows (warns if cut)")
 	c.Flags().StringVar(&vendor, "vendor", "", "only this vendor (e.g. fortinet)")
 	c.Flags().IntVarP(&limit, "limit", "n", 50, "max rows")
 	return c
 }
 
-// maxPages bounds a list walk (100 rows per page): enough for any filter on the public lists
-// without paging through everything for a rare match.
-const maxPages = 30
+// defaultMaxPages bounds a list walk (100 rows per page, each page counts for the quota). Hitting
+// it is never silent: see partial.
+const defaultMaxPages = 30
+
+// partial turns a page-limit stop into a warning on stderr (the rows read so far are still
+// shown, marked "truncated" in --json); any other error is explained and returned.
+func (a *app) partial(err error, maxPages int) (bool, error) {
+	var tr *api.ErrTruncated
+	if errors.As(err, &tr) {
+		fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "truncated")+"\n", tr.Pages, maxPages*2)
+		return true, nil
+	}
+	if err != nil {
+		return false, a.explain(err)
+	}
+	return false, nil
+}
 
 func matchVendor(it map[string]any, v string) bool {
 	for _, x := range list(it, "vendors") {
@@ -305,7 +331,7 @@ func matchVendor(it map[string]any, v string) bool {
 func (a *app) advisoriesCmd() *cobra.Command {
 	var distros, exploited bool
 	var source string
-	var limit int
+	var limit, maxPages int
 	c := &cobra.Command{
 		Use:     "advisories",
 		Aliases: []string{"bulletins"},
@@ -333,11 +359,12 @@ func (a *app) advisoriesCmd() *cobra.Command {
 				}
 				return true
 			})
+			truncated, err := a.partial(err, maxPages)
 			if err != nil {
-				return a.explain(err)
+				return err
 			}
 			if a.json {
-				return a.raw(map[string]any{"total": len(items), "items": items})
+				return a.raw(map[string]any{"total": len(items), "items": items, "truncated": truncated})
 			}
 			if len(items) == 0 {
 				a.printf("%s\n", ui.T(a.lang, "no_results"))
@@ -368,5 +395,6 @@ func (a *app) advisoriesCmd() *cobra.Command {
 	c.Flags().BoolVar(&exploited, "exploited", false, "only advisories with exploited CVEs")
 	c.Flags().StringVar(&source, "source", "", "only this source (msrc, cisco, fortinet, redhat, suse…)")
 	c.Flags().IntVarP(&limit, "limit", "n", 30, "max rows")
+	c.Flags().IntVar(&maxPages, "max-pages", defaultMaxPages, "stop after N pages of 100 rows (warns if cut)")
 	return c
 }
