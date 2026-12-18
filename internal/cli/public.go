@@ -260,7 +260,7 @@ func (a *app) kevCmd() *cobra.Command {
 					}
 					items = append(items, it)
 				}
-				return !(older && ordered)
+				return !older || !ordered
 			})
 			truncated, err := a.partial(err, maxPages)
 			if err != nil {
