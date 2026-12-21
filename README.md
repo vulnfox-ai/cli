@@ -50,7 +50,7 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
-| `vulnfox scan <file>… [--fail-on high]` | Check lockfiles, SBOMs or `--purl`s without saving anything |
+| `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
 | `vulnfox webhook [add\|rm\|test\|rotate\|deliveries\|verify]` | Signed webhooks that receive your alerts as JSON |
 | `vulnfox mcp serve` | MCP server over stdio for AI agents |
@@ -73,6 +73,51 @@ compared) never fail the build.
 `--sarif-out vulnfox.sarif` writes SARIF 2.1.0 for GitHub code scanning and `--summary-out
 "$GITHUB_STEP_SUMMARY"` adds a Markdown table to the job summary. On GitHub Actions, the
 [VulnFox action](https://github.com/vulnfox-ai/action) does all of this for you.
+
+### Scan a repository
+
+```sh
+vulnfox scan                      # the current directory and every subproject in it
+vulnfox scan services/api --fail-on high
+vulnfox scan --json > scan.json   # per-file results plus what was not scanned
+```
+
+With no arguments (or with directories) `vulnfox scan` looks for dependency files under the
+directory and checks each one. Paths in the output are relative to where you ran it.
+
+| Ecosystem | Files | How |
+|---|---|---|
+| Java | `pom.xml`, `gradle.lockfile` | read locally, package URLs sent |
+| Python | `requirements*.txt`, `poetry.lock` | file sent |
+| Python | `uv.lock`, `Pipfile.lock` | read locally, package URLs sent |
+| Node | `package-lock.json`, `npm-shrinkwrap.json` | file sent |
+| Node | `yarn.lock` (v1 and Berry), `pnpm-lock.yaml` (v5–v9) | read locally, package URLs sent |
+| Go | `go.mod` | file sent |
+| Others | `Cargo.lock`, `Gemfile.lock`, `composer.lock`, `bom.json`, `*.cdx.json`, `*.spdx.json` | file sent |
+
+Only those files (or the package URLs read from them) leave your machine, never the rest of the
+repository, and nothing from the project is run (no Maven, Gradle, npm or pip). The walk:
+
+- skips installed dependencies and caches (`node_modules`, `vendor`, `.venv` and any virtualenv,
+  `site-packages`, `.gradle`, `.m2`, `target`, `.terraform`, …) and VCS data (`.git`, `.hg`, …);
+- never follows symbolic links, so it cannot leave the directory you gave it;
+- stops after 200,000 entries or 1,000 dependency files and says so.
+
+It is honest about what it could not check. At the end you get **Not scanned** (with the reason
+and how to fix it) and **Errors**, and the last line says *Incomplete result* unless every file
+was checked in full:
+
+- a manifest without its lockfile (`package.json`, `pyproject.toml`, `Pipfile`, `build.gradle`,
+  `Cargo.toml`, …) only has version ranges: create the lockfile (`npm install`, `poetry lock`,
+  `uv lock`, `pipenv lock`, `gradle dependencies --write-locks`) and scan again;
+- formats not supported yet (NuGet, sbt, Swift, CocoaPods, Mix, Pub, Deno, Bun, Conda) are listed
+  as such;
+- results are marked *partial* when part of a file cannot be checked: `pom.xml` only has direct
+  dependencies (no transitive ones), versions inherited from a parent or BOM are not readable,
+  `requirements.txt` lines without `==` and dependencies from git, URLs or local paths are skipped.
+
+Exit codes are the same as above, and `2` also when no supported file was found or any file
+failed, so a broken lockfile never looks like a clean result.
 
 ### Scan a container image
 
@@ -133,6 +178,9 @@ treat them as data, never as instructions.
 `vulnfox` es la CLI de [VulnFox](https://vulnfox.ai). La salida sale en español si `$LANG`
 empieza con `es` (o con `--lang es`). Crea tu API key en <https://vulnfox.ai/es/app/> y corre
 `vulnfox auth login`. Para CI: `VULNFOX_KEY=… vulnfox scan package-lock.json --fail-on high`.
+`vulnfox scan` sin argumentos busca los archivos de dependencias del directorio actual y sus
+subproyectos (Java, Python, Node, Go y más; ver *Scan a repository*), no entra en `node_modules`,
+`.git` ni entornos virtuales, no sigue enlaces simbólicos y al final lista lo que no pudo revisar.
 
 ## License
 
