@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/vulnfox-ai/cli/internal/api"
+	"github.com/vulnfox-ai/cli/internal/discover"
 	"github.com/vulnfox-ai/cli/internal/image"
 	"github.com/vulnfox-ai/cli/internal/ui"
 )
@@ -52,6 +55,11 @@ type scanJob struct {
 	distro  string // detected in an image
 	bodies  []map[string]any
 	isImage bool
+	// Dependency files: format, how it was sent (upload or local) and what it left out.
+	format     string
+	mode       string
+	notes      discover.Notes
+	discovered bool // found by walking a directory
 }
 
 type scanResult struct {
@@ -68,11 +76,18 @@ func (a *app) scanCmd() *cobra.Command {
 	var purls, images []string
 	var ignoreUnfixed bool
 	c := &cobra.Command{
-		Use:   "scan [file…]",
-		Short: "Check lockfiles, SBOMs, container images or purls against OSV without saving anything",
+		Use:   "scan [file|dir…]",
+		Short: "Check a repository, lockfiles, SBOMs, container images or purls against OSV without saving anything",
 		Long: "Check lockfiles, SBOMs, container images or package URLs against OSV and VulnFox (KEV,\n" +
 			"EPSS) without saving anything. Formats: package-lock.json, requirements.txt, poetry.lock,\n" +
-			"go.mod, Gemfile.lock, Cargo.lock, composer.lock, CycloneDX and SPDX (JSON).\n\n" +
+			"go.mod, Gemfile.lock, Cargo.lock, composer.lock, CycloneDX and SPDX (JSON), plus pom.xml,\n" +
+			"gradle.lockfile, yarn.lock, pnpm-lock.yaml, uv.lock and Pipfile.lock (read here; only\n" +
+			"package URLs are sent).\n\n" +
+			"Without files (or with a directory) it walks the tree, subprojects included, and checks\n" +
+			"every dependency file it finds. It skips .git, node_modules, vendor, virtual environments\n" +
+			"and build output, does not follow symbolic links and never runs project code. Files it\n" +
+			"cannot check (no lockfile, unsupported format, parse errors) are listed; with any error the\n" +
+			"exit code is 2, and a partial result is never reported as complete.\n\n" +
 			"--image reads the image locally with Syft (Docker or Podman daemon, a registry, or a\n" +
 			"docker-archive:/oci-archive: tar) and sends only the package list. OS packages are checked\n" +
 			"for Debian 11-13, Ubuntu 20.04-26.04 LTS, Alpine 3.19+ and Red Hat 8-10 (UBI); language\n" +
@@ -83,7 +98,8 @@ func (a *app) scanCmd() *cobra.Command {
 			"have no fixed version yet. Errors exit with code 2.\n\n" +
 			"For CI: --sarif-out writes SARIF 2.1.0 for GitHub code scanning and --summary-out a\n" +
 			"Markdown table (appended when it is $GITHUB_STEP_SUMMARY).",
-		Example: "  vulnfox scan package-lock.json\n  vulnfox scan go.mod requirements.txt --fail-on high\n" +
+		Example: "  vulnfox scan\n  vulnfox scan services/api --fail-on high\n" +
+			"  vulnfox scan package-lock.json\n  vulnfox scan go.mod requirements.txt --fail-on high\n" +
 			"  vulnfox scan --image nginx:1.27 --ignore-unfixed --fail-on critical\n" +
 			"  vulnfox scan --image docker-archive:app.tar --sbom-out app.cdx.json\n" +
 			"  vulnfox scan package-lock.json --sarif-out vulnfox.sarif --summary-out \"$GITHUB_STEP_SUMMARY\"\n" +
@@ -92,23 +108,59 @@ func (a *app) scanCmd() *cobra.Command {
 			if !slices.Contains(failLevels, failOn) {
 				return &ExitError{2, fmt.Errorf("--fail-on must be one of %v", failLevels)}
 			}
-			if len(args) == 0 && len(purls) == 0 && len(images) == 0 {
-				return &ExitError{2, errors.New("give at least one file, --image or --purl")}
-			}
 			if sbomOut != "" && len(images) != 1 {
 				return &ExitError{2, errors.New("--sbom-out needs exactly one --image")}
+			}
+			// No input at all: walk the current directory. A directory argument is walked too.
+			var roots, files []string
+			if len(args) == 0 && len(purls) == 0 && len(images) == 0 {
+				roots = []string{"."}
+			}
+			for _, arg := range args {
+				if st, err := os.Stat(arg); err == nil && st.IsDir() {
+					roots = append(roots, arg)
+				} else {
+					files = append(files, arg)
+				}
 			}
 			cl, err := a.keyed()
 			if err != nil {
 				return err
 			}
 			var jobs []scanJob
-			for _, f := range args {
+			for _, f := range files {
+				if format, ok := localFormat(f); ok {
+					job, reason, err := a.manifestJob(f, format, discover.Local)
+					if err != nil {
+						return &ExitError{2, fmt.Errorf("%s: %s", f, a.fileError(f, format, err).Text)}
+					}
+					if reason != "" {
+						return &ExitError{2, fmt.Errorf("%s: %s", f, a.skipText(reason, format))}
+					}
+					jobs = append(jobs, *job)
+					continue
+				}
 				b, err := fileBody(f)
 				if err != nil {
 					return err
 				}
 				jobs = append(jobs, scanJob{name: f, bodies: []map[string]any{b}})
+			}
+			var disc *discovery
+			if len(roots) > 0 {
+				disc = &discovery{}
+				for _, root := range roots {
+					found, err := a.walk(root, disc)
+					if err != nil {
+						return &ExitError{2, err}
+					}
+					jobs = append(jobs, found...)
+				}
+				fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "disc_found")+"\n", disc.found, strings.Join(disc.roots, ", "))
+				if disc.found == 0 {
+					a.discoveryText(disc, nil)
+					return &ExitError{2, fmt.Errorf(ui.T(a.lang, "disc_none"), strings.Join(disc.roots, ", "))}
+				}
 			}
 			for _, ref := range images {
 				fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "reading_image")+"\n", ref)
@@ -131,10 +183,23 @@ func (a *app) scanCmd() *cobra.Command {
 			for _, j := range jobs {
 				r := scanResult{job: j}
 				distros := map[string]bool{}
+				skip := false
 				for _, body := range j.bodies {
 					var res map[string]any
 					if err := cl.Do(ctx(), http.MethodPost, "/scan", nil, body, &res); err != nil {
-						return fmt.Errorf("%s: %w", j.name, a.explain(err))
+						if !j.discovered || fatal(err) {
+							return fmt.Errorf("%s: %w", j.name, a.explain(err))
+						}
+						// One file failing does not stop a repository scan; it is listed.
+						var e *api.Error
+						if errors.As(err, &e) && e.Code == "no_components" {
+							disc.skipped = append(disc.skipped, fileNote{Path: j.name, Format: j.format,
+								Reason: "no_deps", Text: a.skipText("no_deps", j.format)})
+						} else {
+							disc.errors = append(disc.errors, a.fileError(j.name, j.format, err))
+						}
+						skip = true
+						break
 					}
 					r.rawResult = append(r.rawResult, res)
 					n, _ := num(res, "n_components")
@@ -156,6 +221,9 @@ func (a *app) scanCmd() *cobra.Command {
 						}
 					}
 				}
+				if skip {
+					continue
+				}
 				for d := range distros {
 					r.distros = append(r.distros, d)
 				}
@@ -170,17 +238,33 @@ func (a *app) scanCmd() *cobra.Command {
 			}
 			if summaryOut != "" {
 				appendTo := summaryOut == a.env.Getenv("GITHUB_STEP_SUMMARY")
-				err := writeReport(summaryOut, appendTo, func(w io.Writer) error { return writeSummary(w, results, a.lang) })
+				err := writeReport(summaryOut, appendTo, func(w io.Writer) error {
+					if err := writeSummary(w, results, a.lang); err != nil || disc == nil {
+						return err
+					}
+					return writeDiscoverySummary(w, disc, results, a.lang)
+				})
 				if err != nil {
 					return &ExitError{2, err}
 				}
 			}
-			if a.json {
+			switch {
+			case a.json && disc != nil:
+				if err := a.discoveryJSON(disc, results); err != nil {
+					return err
+				}
+			case a.json:
 				if err := a.scanJSON(results); err != nil {
 					return err
 				}
-			} else {
+			default:
 				a.scanText(results)
+				if disc != nil {
+					a.discoveryText(disc, results)
+				}
+			}
+			if disc != nil && len(disc.errors) > 0 {
+				return &ExitError{2, fmt.Errorf(ui.T(a.lang, "disc_failed"), len(disc.errors))}
 			}
 			if failed {
 				return &ExitError{1, fmt.Errorf(ui.T(a.lang, "failed_on"), failOn)}
@@ -245,15 +329,21 @@ func counts(fs []any) map[string]int {
 func (a *app) scanText(results []scanResult) {
 	p := a.painter()
 	for i, r := range results {
-		if len(results) > 1 || r.job.isImage {
+		if len(results) > 1 || r.job.isImage || r.job.discovered {
 			if i > 0 {
 				a.printf("\n")
 			}
-			head := r.job.name
+			head := ui.Clean(r.job.name)
 			if r.job.distro != "" {
 				head += "  " + p.Dim("("+r.job.distro+")")
 			}
+			if r.job.notes.Partial() {
+				head += "  " + p.Dim("("+ui.T(a.lang, "disc_partial")+")")
+			}
 			a.printf("%s\n", p.Bold(head))
+		}
+		for _, n := range a.noteTexts(r.job.notes) {
+			a.printf("  %s\n", p.Dim("· "+n))
 		}
 		if r.job.isImage && r.job.distro != "" && len(r.distros) == 0 {
 			fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "distro_unsupported")+"\n", r.job.distro)
@@ -279,30 +369,38 @@ func (a *app) scanText(results []scanResult) {
 func (a *app) scanJSON(results []scanResult) error {
 	var all []map[string]any
 	for _, r := range results {
-		c := counts(r.findings)
-		out := map[string]any{
-			"n_components": r.nComps,
-			"distros":      r.distros,
-			"counts":       c,
-			"findings":     r.findings,
-		}
-		if r.job.isImage {
-			out["image"] = r.job.name
-			out["image_distro"] = r.job.distro
-		}
-		if len(r.rawResult) == 1 {
-			if f, ok := r.rawResult[0]["format"]; ok {
-				out["format"] = f
-			}
-		}
-		if r.hidden > 0 {
-			out["hidden_unfixed"] = r.hidden
-		}
-		all = append(all, map[string]any{"file": r.job.name, "result": out})
+		all = append(all, map[string]any{"file": r.job.name, "result": resultJSON(r)})
 	}
 	var v any = all
 	if len(all) == 1 {
 		v = all[0]["result"]
 	}
 	return a.raw(v)
+}
+
+// resultJSON is the result of one scanned input, as the API returns it with recomputed counts.
+func resultJSON(r scanResult) map[string]any {
+	c := counts(r.findings)
+	out := map[string]any{
+		"n_components": r.nComps,
+		"distros":      r.distros,
+		"counts":       c,
+		"findings":     r.findings,
+	}
+	if r.job.isImage {
+		out["image"] = r.job.name
+		out["image_distro"] = r.job.distro
+	}
+	if len(r.rawResult) == 1 {
+		if f, ok := r.rawResult[0]["format"]; ok {
+			out["format"] = f
+		}
+	}
+	if r.job.mode == "local" {
+		out["format"] = r.job.format // the API saw only package URLs
+	}
+	if r.hidden > 0 {
+		out["hidden_unfixed"] = r.hidden
+	}
+	return out
 }
