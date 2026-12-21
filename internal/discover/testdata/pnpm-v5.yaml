@@ -1,0 +1,16 @@
+lockfileVersion: 5.4
+
+packages:
+
+  /@babel/core/7.1.0:
+    resolution: {integrity: sha512-x}
+    dev: false
+
+  /react-dom/18.2.0_react@18.2.0:
+    resolution: {integrity: sha512-z}
+    dev: false
+
+  github.com/example/repo/1a2b3c:
+    resolution: {tarball: https://codeload.github.com/example/repo/tar.gz/1a2b3c}
+    name: repo
+    version: 0.0.1
