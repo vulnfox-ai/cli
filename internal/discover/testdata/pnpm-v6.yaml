@@ -1,0 +1,11 @@
+lockfileVersion: '6.0'
+
+packages:
+
+  /@babel/core@7.1.0:
+    resolution: {integrity: sha512-x}
+    dev: false
+
+  /react-dom@18.2.0(react@18.2.0):
+    resolution: {integrity: sha512-z}
+    dev: false

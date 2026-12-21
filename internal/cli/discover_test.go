@@ -1,0 +1,240 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// writeTree writes files (path -> content) under root. Fixtures are synthetic, not taken from
+// real projects.
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for p, content := range files {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func testdata(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "discover", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func exitCode(err error) int {
+	var e *ExitError
+	if err == nil {
+		return 0
+	}
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return 2
+}
+
+// mixedRepo is a synthetic repository with Java, Python, Node and Go subprojects, files that
+// cannot be checked and directories that must not be read.
+func mixedRepo(t *testing.T) string {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"go.mod":                           "module example.com/app\n\nrequire golang.org/x/text v0.3.0\n",
+		"services/java/pom.xml":            testdata(t, "pom.xml"),
+		"services/gradle/gradle.lockfile":  testdata(t, "gradle.lockfile"),
+		"web/yarn/package.json":            "{}",
+		"web/yarn/yarn.lock":               testdata(t, "yarn-v1.lock"),
+		"web/pnpm/pnpm-lock.yaml":          testdata(t, "pnpm-v9.yaml"),
+		"web/npm/package-lock.json":        `{"lockfileVersion":3,"packages":{}}`,
+		"web/nolock/package.json":          "{}",
+		"py/uv/uv.lock":                    testdata(t, "uv.lock"),
+		"py/pipenv/Pipfile.lock":           testdata(t, "Pipfile.lock"),
+		"py/req/requirements.txt":          "requests==2.25.0\nflask>=2.0\n",
+		"py/ranges/requirements.txt":       "flask>=2.0\n",
+		"broken/poetry.lock":               "BROKEN",
+		"empty/go.mod":                     "module example.com/empty\n",
+		"dotnet/app.csproj":                "<Project/>",
+		"node_modules/x/package-lock.json": `{"lockfileVersion":3,"packages":{"node_modules/evil":{"version":"1.0.0"}}}`,
+		".git/x/requirements.txt":          "evil==1.0\n",
+		"src/main.go":                      "package main\n",
+	})
+	return root
+}
+
+func TestScanRepo(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	t.Chdir(mixedRepo(t))
+	out, errOut, err := run(t, f, env, "", "scan")
+	if exitCode(err) != 2 || !strings.Contains(err.Error(), "1 files could not be scanned") {
+		t.Fatalf("exit %d (%v), want 2 for the broken file\n%s", exitCode(err), err, out)
+	}
+	if !strings.Contains(errOut, "Found 12 dependency files under .") {
+		t.Errorf("stderr: %s", errOut)
+	}
+	for _, want := range []string{
+		"go.mod\n", "services/java/pom.xml  (partial)", "· direct dependencies only",
+		"· 3 without a version readable here", "web/yarn/yarn.lock  (partial)", "py/req/requirements.txt  (partial)",
+		"· 1 lines without == not checked", "services/gradle/gradle.lockfile\n", "web/npm/package-lock.json\n",
+		"Not scanned:", "web/nolock/package.json  no lockfile: only version ranges (npm install",
+		"dotnet/app.csproj  format not supported yet (nuget)", "py/ranges/requirements.txt  no versions pinned with ==",
+		"Errors:", "broken/poetry.lock  could not be read as poetry-lock",
+		"Incomplete result: 9 scanned (6 partial), 3 not scanned, 1 with errors.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// empty/go.mod lists nothing: not an error and not "not scanned".
+	if strings.Contains(out, "empty/go.mod") {
+		t.Errorf("empty go.mod reported:\n%s", out)
+	}
+	var uploaded []string
+	var purls []string
+	for _, b := range f.bodies {
+		if name, ok := b["filename"].(string); ok {
+			uploaded = append(uploaded, name)
+		}
+		for _, c := range list(b, "components") {
+			purls = append(purls, c.(string))
+		}
+		content, _ := b["content"].(string)
+		if strings.Contains(content+strings.Join(purls, " "), "evil") {
+			t.Errorf("read an installed or VCS file: %v", b)
+		}
+	}
+	slices.Sort(uploaded)
+	// Only formats the API parses are uploaded; pom.xml, lockfiles read here are not.
+	if want := []string{"go.mod", "go.mod", "package-lock.json", "poetry.lock", "requirements.txt"}; !slices.Equal(uploaded, want) {
+		t.Errorf("uploaded %v, want %v", uploaded, want)
+	}
+	for _, want := range []string{
+		"pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1", "pkg:maven/com.google.guava/guava@30.1-jre",
+		"pkg:npm/%40babel/core@7.1.0", "pkg:npm/react-dom@18.2.0", "pkg:pypi/urllib3@1.26.4", "pkg:pypi/django@3.2.0",
+	} {
+		if !slices.Contains(purls, want) {
+			t.Errorf("purl %s not sent (sent %v)", want, purls)
+		}
+	}
+
+	// JSON: complete is false and every left-out file is listed with a reason.
+	out, _, err = run(t, f, env, "", "scan", "--json")
+	if exitCode(err) != 2 {
+		t.Fatalf("json exit %d", exitCode(err))
+	}
+	var doc struct {
+		Complete bool
+		Files    []struct {
+			File, Format, Mode string
+			Partial            bool
+		}
+		Skipped []fileNote
+		Errors  []fileNote
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if doc.Complete || len(doc.Files) != 9 || len(doc.Errors) != 1 || doc.Errors[0].Error != "malformed" {
+		t.Errorf("json: %+v", doc)
+	}
+	reasons := map[string]string{}
+	for _, s := range doc.Skipped {
+		reasons[s.Path] = s.Reason
+	}
+	want := map[string]string{"web/nolock/package.json": "no_lockfile", "dotnet/app.csproj": "unsupported",
+		"py/ranges/requirements.txt": "no_pinned", "empty/go.mod": "no_deps"}
+	for k, v := range want {
+		if reasons[k] != v {
+			t.Errorf("skipped %s = %q, want %q (all: %v)", k, reasons[k], v, reasons)
+		}
+	}
+	for _, fl := range doc.Files {
+		if fl.File == "services/java/pom.xml" && (fl.Mode != "local" || fl.Format != "pom" || !fl.Partial) {
+			t.Errorf("pom entry: %+v", fl)
+		}
+	}
+
+	// The Markdown summary for CI also says what was left out.
+	summary := filepath.Join(t.TempDir(), "summary.md")
+	run(t, f, env, "", "scan", "--summary-out", summary)
+	b, _ := os.ReadFile(summary)
+	if !strings.Contains(string(b), "web/nolock/package.json") || !strings.Contains(string(b), "Incomplete result") {
+		t.Errorf("summary:\n%s", b)
+	}
+}
+
+func TestScanRepoComplete(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"app/go.mod":            "module x\n\nrequire golang.org/x/text v0.3.0\n",
+		"web/package-lock.json": `{"lockfileVersion":3,"packages":{}}`,
+		"web/package.json":      "{}",
+	})
+	t.Chdir(root)
+	out, _, err := run(t, f, env, "", "scan")
+	if err != nil || !strings.Contains(out, "2 files scanned.") || strings.Contains(out, "Incomplete") {
+		t.Errorf("complete repo: %v\n%s", err, out)
+	}
+	if _, _, err := run(t, f, env, "", "scan", "--fail-on", "high"); exitCode(err) != 1 {
+		t.Errorf("--fail-on high: exit %d", exitCode(err))
+	}
+	// A directory argument is walked the same way; paths are shown from the current directory.
+	t.Chdir(filepath.Dir(root))
+	out, _, err = run(t, f, env, "", "scan", filepath.Base(root))
+	if err != nil || !strings.Contains(out, filepath.Base(root)+"/web/package-lock.json") {
+		t.Errorf("directory argument: %v\n%s", err, out)
+	}
+}
+
+func TestScanRepoWithoutSupportedFormats(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"README.md":      "# nothing to scan\n",
+		"src/main.c":     "int main(void) { return 0; }\n",
+		"app/app.csproj": "<Project/>",
+	})
+	t.Chdir(root)
+	out, _, err := run(t, f, env, "", "scan")
+	if exitCode(err) != 2 || !strings.Contains(err.Error(), "No supported dependency files under .: nothing was checked") {
+		t.Errorf("exit %d: %v", exitCode(err), err)
+	}
+	if !strings.Contains(out, "app/app.csproj  format not supported yet") || strings.Contains(out, "No results") {
+		t.Errorf("output:\n%s", out)
+	}
+	if len(f.bodies) != 0 {
+		t.Errorf("sent %d requests", len(f.bodies))
+	}
+}
+
+func TestScanExplicitLocalFormat(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"pom.xml": testdata(t, "pom.xml"), "bad/yarn.lock": "not a lockfile"})
+	out, _, err := run(t, f, env, "", "scan", filepath.Join(dir, "pom.xml"))
+	if err != nil || !strings.Contains(out, "direct dependencies only") {
+		t.Errorf("pom.xml: %v\n%s", err, out)
+	}
+	if _, ok := f.lastBody["filename"]; ok || len(list(f.lastBody, "components")) != 3 {
+		t.Errorf("pom.xml should be sent as package URLs: %v", f.lastBody)
+	}
+	if _, _, err := run(t, f, env, "", "scan", filepath.Join(dir, "bad", "yarn.lock")); exitCode(err) != 2 ||
+		!strings.Contains(err.Error(), "could not be read as yarn-lock") {
+		t.Errorf("bad yarn.lock: %v", err)
+	}
+}

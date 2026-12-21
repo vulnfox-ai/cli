@@ -1,0 +1,32 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+
+importers:
+
+  .:
+    dependencies:
+      lodash:
+        specifier: ^4.17.0
+        version: 4.17.20
+
+packages:
+
+  '@babel/core@7.1.0':
+    resolution: {integrity: sha512-x}
+
+  lodash@4.17.20:
+    resolution: {integrity: sha512-y}
+
+  react-dom@18.2.0:
+    resolution: {integrity: sha512-z}
+    peerDependencies:
+      react: ^18.2.0
+
+  local-pkg@file:packages/local:
+    resolution: {directory: packages/local, type: directory}
+
+snapshots:
+
+  lodash@4.17.20: {}
