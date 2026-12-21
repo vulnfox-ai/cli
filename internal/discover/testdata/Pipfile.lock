@@ -1,0 +1,10 @@
+{
+    "_meta": {"hash": {"sha256": "00"}, "pipfile-spec": 6, "requires": {"python_version": "3.11"}, "sources": []},
+    "default": {
+        "django": {"hashes": [], "index": "pypi", "version": "==3.2.0"},
+        "internal-lib": {"git": "https://git.example.com/internal-lib.git", "ref": "abc"}
+    },
+    "develop": {
+        "pytest": {"hashes": [], "index": "pypi", "version": "==6.2.0"}
+    }
+}

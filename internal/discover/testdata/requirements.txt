@@ -1,0 +1,8 @@
+# Synthetic fixture
+--index-url https://pypi.org/simple
+requests==2.25.0 \
+    --hash=sha256:00
+Django[bcrypt] == 3.2.0  # pinned with extras
+flask>=2.0
+-e ./local-package
+-r requirements-dev.txt

@@ -25,6 +25,7 @@ type fakeAPI struct {
 	t        *testing.T
 	srv      *httptest.Server
 	lastBody map[string]any
+	bodies   []map[string]any // every /v1/scan body, in order
 	lastUA   string
 	mcpVer   []string
 }
@@ -110,6 +111,18 @@ func newFake(t *testing.T) *fakeAPI {
 	mux.HandleFunc("POST /v1/scan", keyed(func(w http.ResponseWriter, r *http.Request) {
 		f.lastBody = nil
 		json.NewDecoder(r.Body).Decode(&f.lastBody)
+		f.bodies = append(f.bodies, f.lastBody)
+		content, _ := f.lastBody["content"].(string)
+		if strings.Contains(content, "BROKEN") {
+			w.WriteHeader(400)
+			js(w, map[string]any{"error": "malformed"})
+			return
+		}
+		if f.lastBody["filename"] == "go.mod" && !strings.Contains(content, "require") {
+			w.WriteHeader(400)
+			js(w, map[string]any{"error": "no_components"})
+			return
+		}
 		findings := []any{map[string]any{
 			"ecosystem": "npm", "name": "lodash", "version": "4.17.20", "id": "CVE-2021-23337",
 			"sev": "high", "kev": false, "status": "affected", "fixed": "4.17.21",
@@ -326,8 +339,10 @@ func TestScanFailOn(t *testing.T) {
 	if _, _, err := run(t, f, env, "", "scan", lock, "--fail-on", "nope"); exit(err) != 2 {
 		t.Errorf("bad --fail-on: %v", err)
 	}
+	// No input walks the current directory; an empty one has nothing to check (exit 2).
+	t.Chdir(t.TempDir())
 	if _, _, err := run(t, f, env, "", "scan"); exit(err) != 2 {
-		t.Errorf("no input: %v", err)
+		t.Errorf("no input in an empty directory: %v", err)
 	}
 }
 
