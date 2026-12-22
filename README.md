@@ -48,6 +48,7 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
 | `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
+| `vulnfox news [--today] [--with-cves] [--cve <id>]` | Security news with the CVEs each story mentions, like the site's News page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
@@ -57,6 +58,18 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
 (also `$NO_COLOR`), `--api` (default `https://api.vulnfox.ai/v1`, or `$VULNFOX_API`).
+
+### News
+
+```sh
+vulnfox news --list --today        # what security media published in the last 24 hours
+vulnfox news --with-cves --days 7  # only stories that mention a CVE
+vulnfox news --cve CVE-2021-44228  # who wrote about this CVE (last 30 days)
+```
+
+The site's News page: stories from the outlets VulnFox follows, in English and Spanish, newest
+first. Titles, summaries and links belong to each outlet and are not modified; the table shows the
+title, and `--json` has the link and summary under `untrusted`.
 
 ### Scan in CI
 
