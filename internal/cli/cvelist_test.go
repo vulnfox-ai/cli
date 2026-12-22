@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // latestDoc is a synthetic /v1/latest: invented CVEs, products and titles (no real data).
@@ -217,5 +218,39 @@ func TestCVEListKEVAndSearch(t *testing.T) {
 	all, _, err := run(t, f, nil, "", "search", "log4j", "core")
 	if err != nil || !strings.Contains(all, "A-1") {
 		t.Errorf("search still lists every type: %v\n%s", err, all)
+	}
+}
+
+// Bad --limit/--max-pages values fail with a clear error before any request (a negative --limit
+// used to reach items[:limit] in kev and panic).
+func TestCVEListBadLimitsMakeNoRequest(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	for _, args := range [][]string{
+		{"cve", "--urgent", "-n", "0"}, {"cve", "--new", "--limit", "-1"}, {"cve", "--search", "x", "-n", "0"},
+		{"cve", "--list", "--kev", "-n", "-2"}, {"cve", "--list", "--kev", "--max-pages", "0"},
+		{"kev", "-n", "0"}, {"kev", "--limit", "-1", "--json"}, {"kev", "--max-pages", "-1"},
+		{"search", "x", "-n", "0"}, {"search", "x", "--limit", "-3"},
+	} {
+		_, _, err := runAt(t, srv.URL+"/v1", args...)
+		if err == nil || !strings.Contains(err.Error(), "must be 1 or more") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("bad flags made %d requests", calls)
+	}
+}
+
+func TestKEVJSONNoMatchesIsEmptyArray(t *testing.T) {
+	d := time.Now().UTC().Format("2006-01-02")
+	base, _ := pagedKEV(t, []string{d, d}, false)
+	out, _, err := runAt(t, base, "kev", "--vendor", "nobody", "--json")
+	if err != nil || !strings.Contains(out, `"items": []`) || !strings.Contains(out, `"total": 0`) {
+		t.Errorf("want items: [], got err=%v\n%s", err, out)
 	}
 }

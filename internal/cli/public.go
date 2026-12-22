@@ -40,6 +40,9 @@ var searchKinds = []string{"cve", "advisory", "incident", "news"}
 // search prints the /v1/search results of the given kinds (every kind for `vulnfox search`, only
 // "cve" for `vulnfox cve --search`). --json keeps the API answer, without the other kinds.
 func (a *app) search(q string, kinds []string, limit int) error {
+	if limit < 1 {
+		return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+	}
 	var raw json.RawMessage
 	if err := a.client().Get(ctx(), "/search", url.Values{"q": {q}}, &raw); err != nil {
 		return a.explain(err)
@@ -130,6 +133,9 @@ func (a *app) cveCmd() *cobra.Command {
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.check(); err != nil {
+				return err
+			}
 			if o.search {
 				return a.search(strings.Join(args, " "), []string{"cve"}, o.limit(10))
 			}
@@ -285,9 +291,15 @@ func (a *app) kevCmd() *cobra.Command {
 // listKEV prints the CVEs added to KEV in the last `days` days (`vulnfox kev` and
 // `vulnfox cve --list --kev`).
 func (a *app) listKEV(days, limit, maxPages int, vendor string) error {
+	if limit < 1 {
+		return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+	}
+	if maxPages < 1 {
+		return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
+	}
 	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
 	v := strings.ToLower(strings.TrimSpace(vendor))
-	var items []map[string]any
+	items := []map[string]any{} // never null in --json
 	// The API sorts by KEV date, newest first: once a page reaches past --days the rest
 	// is older. That is checked, not assumed: if any row comes out of order (an old
 	// server, a date corrected between pages), it keeps reading to the end.
