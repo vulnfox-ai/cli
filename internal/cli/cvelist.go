@@ -41,6 +41,18 @@ func (o *cveListOpts) flags(c *cobra.Command) {
 
 func (o *cveListOpts) listing() bool { return o.list || o.urgent || o.recent || o.kev }
 
+// check rejects a --limit or --max-pages below 1 before any request (0 means "the default" only
+// when the flag is not given).
+func (o *cveListOpts) check() error {
+	if o.changed("limit") && o.n < 1 {
+		return fmt.Errorf("--limit must be 1 or more, not %d", o.n)
+	}
+	if o.maxPages < 1 {
+		return fmt.Errorf("--max-pages must be 1 or more, not %d", o.maxPages)
+	}
+	return nil
+}
+
 // limit is --limit, or def when it was not given.
 func (o *cveListOpts) limit(def int) int {
 	if o.n > 0 {
