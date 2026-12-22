@@ -96,6 +96,7 @@ func NewRoot(env Env) *cobra.Command {
 			return a.init()
 		},
 	}
+	root.AddCommand(a.statusCmd(), a.legalCmd()) // on its own line so it does not conflict with other new commands
 	root.SetIn(env.Stdin)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
