@@ -154,3 +154,24 @@ func TestNewsFilters(t *testing.T) {
 		t.Errorf("empty: %s", out)
 	}
 }
+
+// Bad --limit/--max-pages values fail with a clear error before any request; no match is [] in --json.
+func TestNewsBadLimitsAndEmptyJSON(t *testing.T) {
+	base, calls := newsServer(t, sampleNews())
+	for _, args := range [][]string{
+		{"news", "-n", "0"}, {"news", "--limit", "-1"}, {"news", "--today", "-n", "-5", "--json"},
+		{"news", "--max-pages", "0"}, {"news", "--with-cves", "--max-pages", "-1"},
+	} {
+		_, _, err := runAt(t, base, args...)
+		if err == nil || !strings.Contains(err.Error(), "must be 1 or more") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	if n := atomic.LoadInt32(calls); n != 0 {
+		t.Errorf("bad flags made %d requests", n)
+	}
+	out, _, err := runAt(t, base, "news", "--cve", "CVE-2099-99999", "--json")
+	if err != nil || !strings.Contains(out, `"items": []`) || !strings.Contains(out, `"total": 0`) {
+		t.Errorf("want items: [], got err=%v\n%s", err, out)
+	}
+}
