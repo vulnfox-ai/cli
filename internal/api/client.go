@@ -52,8 +52,17 @@ func (c *Client) UserAgent() string {
 type Error struct {
 	Status     int
 	Code       string // "error" field of the JSON body, when present
-	RetryAfter int    // seconds, on 429
-	Body       map[string]any
+	RetryAfter int    // seconds, on 429 (Retry-After as seconds or as an HTTP date); 0 = not sent
+	// On 429: which quota ran out ("scan" = daily scans per account; "minute" or "day" =
+	// requests per key) and its size. Empty or 0 when the answer does not say.
+	Scope string
+	Limit int
+	Body  map[string]any
+}
+
+// ScanQuota reports whether this is the daily scan quota of the account (429 scope=scan).
+func (e *Error) ScanQuota() bool {
+	return e.Status == http.StatusTooManyRequests && e.Scope == "scan"
 }
 
 func (e *Error) Error() string {
@@ -110,8 +119,12 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		e := &Error{Status: resp.StatusCode}
 		if json.Unmarshal(data, &e.Body) == nil {
 			e.Code, _ = e.Body["error"].(string)
+			e.Scope, _ = e.Body["scope"].(string)
+			if n, ok := e.Body["limit"].(float64); ok && n > 0 {
+				e.Limit = int(n)
+			}
 		}
-		e.RetryAfter, _ = strconv.Atoi(resp.Header.Get("Retry-After"))
+		e.RetryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 		return e
 	}
 	if out == nil {
@@ -125,6 +138,24 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		return fmt.Errorf("unexpected answer from %s: %w", path, err)
 	}
 	return nil
+}
+
+// retryAfter reads a Retry-After header: delay in seconds or an HTTP date (RFC 9110). 0 when it
+// is missing, malformed or already past.
+func retryAfter(v string, now time.Time) int {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		return max(n, 0)
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return int((d + time.Second - 1) / time.Second)
+		}
+	}
+	return 0
 }
 
 // MCPURL derives the MCP endpoint from the API base: api.<host>/v1 → mcp.<host>/mcp, otherwise
