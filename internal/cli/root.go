@@ -99,6 +99,7 @@ func NewRoot(env Env) *cobra.Command {
 	root.SetIn(env.Stdin)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
+	root.AddCommand(a.briefingCmd()) // on its own line so it does not conflict with other new commands
 	f := root.PersistentFlags()
 	f.BoolVar(&a.json, "json", false, "print the raw JSON answer")
 	f.StringVar(&a.langArg, "lang", "", "es or en (default: from $LANG)")
