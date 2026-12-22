@@ -40,6 +40,23 @@ vulnfox auth status
 or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests per minute and
 5,000 per day.
 
+### Quotas
+
+Besides the request limits of each key (per minute and per day), an account can have a daily
+scan quota, shared by all its keys and by every way of scanning: `vulnfox scan`, `vulnfox stack
+upload`, the GitHub action, the MCP `check_stack` tool and the web app. When it runs out the API
+answers `429` and the CLI:
+
+- stops at that request and does not retry: trying again before the reset fails the same way;
+- prints the quota size and when it resets (00:00 UTC, from `Retry-After`), for example:
+  `daily scan quota of the account reached: 50 per day, shared by all its keys (…). It resets at
+  2026-12-22 00:00 UTC (in 3 h 05 min). Not retried automatically: run it again then.`;
+- exits with code `2` (an error, never `1`), prints nothing on stdout with `--json` and writes no
+  SARIF, so a spent quota never looks like a clean scan; with `--summary-out` the reason goes to
+  the job summary.
+
+A spent request limit (`60 per minute`, `5000 per day`) is reported the same way with its wait.
+
 ## Commands
 
 | Command | What it does |
@@ -73,23 +90,6 @@ compared) never fail the build.
 `--sarif-out vulnfox.sarif` writes SARIF 2.1.0 for GitHub code scanning and `--summary-out
 "$GITHUB_STEP_SUMMARY"` adds a Markdown table to the job summary. On GitHub Actions, the
 [VulnFox action](https://github.com/vulnfox-ai/action) does all of this for you.
-
-### Quotas
-
-Besides the request limits of each key (per minute and per day), an account can have a daily
-scan quota, shared by all its keys and by every way of scanning: `vulnfox scan`, `vulnfox stack
-upload`, the GitHub action, the MCP `check_stack` tool and the web app. When it runs out the API
-answers `429` and the CLI:
-
-- stops at that request and does not retry: trying again before the reset fails the same way;
-- prints the quota size and when it resets (00:00 UTC, from `Retry-After`), for example:
-  `daily scan quota of the account reached: 50 per day, shared by all its keys (…). It resets at
-  2026-12-22 00:00 UTC (in 3 h 05 min). Not retried automatically: run it again then.`;
-- exits with code `2` (an error, never `1`), prints nothing on stdout with `--json` and writes no
-  SARIF, so a spent quota never looks like a clean scan; with `--summary-out` the reason goes to
-  the job summary.
-
-A spent request limit (`60 per minute`, `5000 per day`) is reported the same way with its wait.
 
 ### Scan a repository
 
