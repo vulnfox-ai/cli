@@ -47,7 +47,7 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | `vulnfox search <text>` | Search CVEs, advisories, incidents and news |
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
-| `vulnfox advisories [--exploited] [--source msrc] [--distros]` (also `advisory --list`) | Vendor, CERT and distro advisories |
+| `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
@@ -146,6 +146,7 @@ vulnfox status --json   # figures, last critical CVE and days_without_critical
 "Days without a critical CVE" counts whole UTC days since the last CVE with CVSS 9.0 or more
 was published, like the counter on the site. `vulnfox legal` only prints the links to the
 privacy policy and the terms (no request).
+`vulnfox advisory --list` is the same as `vulnfox advisories`, like the site's list.
 
 ### Webhooks
 
