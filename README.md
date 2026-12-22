@@ -59,6 +59,8 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | `vulnfox webhook [add\|rm\|test\|rotate\|deliveries\|verify]` | Signed webhooks that receive your alerts as JSON |
 | `vulnfox news [--today] [--with-cves] [--cve <id>]` | Security news with the CVEs each story mentions, like the site's News page |
 | `vulnfox mcp serve` | MCP server over stdio for AI agents |
+| `vulnfox status` | At a glance: days without a critical CVE, exploited and new critical CVEs |
+| `vulnfox legal [--privacy\|--terms]` | Where to read the privacy policy and the terms of use |
 
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
 (also `$NO_COLOR`), `--api` (default `https://api.vulnfox.ai/v1`, or `$VULNFOX_API`).
@@ -177,6 +179,18 @@ sent to VulnFox. OS packages are checked for Debian 11–13, Ubuntu 20.04–26.0
 and Red Hat 8–10 (UBI), plus the language packages found inside the image. Kernel packages are
 not checked (they are not part of a container). `--ignore-unfixed` hides findings the distro has
 not fixed yet; `--sbom-out` saves the inventory as CycloneDX JSON.
+
+### Status
+
+```sh
+vulnfox status          # the site's "at a glance" box, one request
+vulnfox status --json   # figures, last critical CVE and days_without_critical
+```
+
+"Days without a critical CVE" counts whole UTC days since the last CVE with CVSS 9.0 or more
+was published, like the counter on the site. `vulnfox legal` only prints the links to the
+privacy policy and the terms (no request).
+`vulnfox advisory --list` is the same as `vulnfox advisories`, like the site's list.
 
 ### Webhooks
 
