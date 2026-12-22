@@ -207,3 +207,37 @@ func TestIncidentShow(t *testing.T) {
 		t.Errorf("missing incident: %v", err)
 	}
 }
+
+func TestIncidentBadLimitsMakeNoRequest(t *testing.T) {
+	base, calls := incidentServer(t)
+	for _, args := range [][]string{
+		{"--limit", "0"}, {"--limit", "-1"}, {"-n", "-5", "--json"},
+		{"--max-pages", "0"}, {"--max-pages", "-1"}, {"20261210-aaaaaa", "--max-pages", "0"},
+	} {
+		_, _, err := runAt(t, base, append([]string{"incident"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "must be 1 or more") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	if *calls != 0 {
+		t.Errorf("bad flags made %d requests", *calls)
+	}
+}
+
+func TestIncidentJSONNoMatchesIsEmptyArray(t *testing.T) {
+	base, _ := incidentServer(t)
+	out, _, err := runAt(t, base, "incident", "--search", "nothing-matches-this", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Total int              `json:"total"`
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got.Items == nil || len(got.Items) != 0 || got.Total != 0 || !strings.Contains(out, `"items": []`) {
+		t.Errorf("want items: [], got:\n%s", out)
+	}
+}

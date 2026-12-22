@@ -43,6 +43,12 @@ func (a *app) incidentCmd() *cobra.Command {
 			"  vulnfox incident --search hospital\n  vulnfox incident 20261219-a1b2c3",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 1 {
+				return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+			}
+			if maxPages < 1 {
+				return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
+			}
 			if hot && recent {
 				return fmt.Errorf("--hot and --recent cannot be used together")
 			}
@@ -109,7 +115,7 @@ func (a *app) listIncidents(f incidentFilter, recent bool, limit, maxPages int) 
 	if err != nil {
 		return err
 	}
-	var items []map[string]any
+	items := []map[string]any{} // never null in --json
 	for _, it := range all {
 		if a.incidentMatches(it, f) {
 			items = append(items, it)
