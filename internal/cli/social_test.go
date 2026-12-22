@@ -132,3 +132,26 @@ func TestAgo(t *testing.T) {
 		t.Errorf("es: %q", got)
 	}
 }
+
+// A bad --limit fails with a clear error before any request; an empty window is [] in --json.
+func TestSocialBadLimitAndEmptyJSON(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	for _, args := range [][]string{{"social", "-n", "0"}, {"social", "--limit", "-1"}, {"trending", "-n", "-5", "--json"}} {
+		_, _, err := runAt(t, srv.URL+"/v1", args...)
+		if err == nil || !strings.Contains(err.Error(), "must be 1 or more") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("bad flags made %d requests", calls)
+	}
+	out, _, err := runAt(t, trendingServer(t).URL+"/v1", "social", "--window", "30d", "--json")
+	if err != nil || !strings.Contains(out, `"items": []`) || !strings.Contains(out, `"total": 0`) {
+		t.Errorf("want items: [], got err=%v\n%s", err, out)
+	}
+}

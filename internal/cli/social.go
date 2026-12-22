@@ -33,11 +33,14 @@ func (a *app) socialCmd() *cobra.Command {
 			if !slices.Contains(socialWindows, window) {
 				return fmt.Errorf("--window %q: use 24h, 7d or 30d", window)
 			}
+			if cmd.Flags().Changed("limit") && limit < 1 {
+				return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+			}
 			var d map[string]any
 			if err := a.client().Get(ctx(), "/trending", nil, &d); err != nil {
 				return a.explain(err)
 			}
-			rows := []map[string]any{}
+			rows := []map[string]any{} // never null in --json
 			for _, r := range list(obj(d, "windows"), window) {
 				if m, ok := r.(map[string]any); ok {
 					rows = append(rows, m)
