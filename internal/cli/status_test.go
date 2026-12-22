@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// latestServer serves a synthetic /v1/latest and counts every request it gets.
-func latestServer(t *testing.T, body map[string]any) (string, *int) {
+// statusServer serves a synthetic /v1/latest and counts every request it gets.
+func statusServer(t *testing.T, body map[string]any) (string, *int) {
 	t.Helper()
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +37,7 @@ func statusFixture(daysAgo int) map[string]any {
 }
 
 func TestStatus(t *testing.T) {
-	base, calls := latestServer(t, statusFixture(3))
+	base, calls := statusServer(t, statusFixture(3))
 	out, _, err := runAt(t, base, "status")
 	if err != nil || *calls != 1 {
 		t.Fatalf("calls=%d err=%v", *calls, err)
@@ -55,7 +55,7 @@ func TestStatus(t *testing.T) {
 }
 
 func TestStatusJSONAndFutureDate(t *testing.T) {
-	base, _ := latestServer(t, statusFixture(-2)) // published "in the future": never negative
+	base, _ := statusServer(t, statusFixture(-2)) // published "in the future": never negative
 	out, _, err := runAt(t, base, "status", "--json")
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestStatusJSONAndFutureDate(t *testing.T) {
 }
 
 func TestStatusEmpty(t *testing.T) {
-	base, _ := latestServer(t, map[string]any{"date": "2099-01-05"})
+	base, _ := statusServer(t, map[string]any{"date": "2099-01-05"})
 	if _, _, err := runAt(t, base, "status"); err == nil {
 		t.Error("no figures and no last critical CVE must be an error")
 	}
@@ -84,7 +84,7 @@ func TestStatusEmpty(t *testing.T) {
 }
 
 func TestLegalMakesNoRequest(t *testing.T) {
-	base, calls := latestServer(t, nil)
+	base, calls := statusServer(t, nil)
 	out, _, err := runAt(t, base, "legal")
 	if err != nil || !strings.Contains(out, "/en/privacy/") || !strings.Contains(out, "/en/terms/") {
 		t.Errorf("legal: err=%v\n%s", err, out)
@@ -110,5 +110,32 @@ func TestAdvisoryListAlias(t *testing.T) {
 	out, _, err := run(t, f, nil, "", "advisory", "--list")
 	if err != nil || !strings.Contains(out, "t1") || !strings.Contains(out, "t2") {
 		t.Errorf("advisory --list: err=%v\n%s", err, out)
+	}
+}
+
+// Bad --limit/--max-pages values fail with a clear error before any request (a 0 limit used to
+// still print one row); no match is [] in --json.
+func TestAdvisoriesBadLimitsAndEmptyJSON(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	for _, args := range [][]string{
+		{"advisories", "-n", "0"}, {"advisory", "--list", "--limit", "-1"}, {"advisories", "--distros", "-n", "-5", "--json"},
+		{"advisories", "--max-pages", "0"}, {"bulletins", "--max-pages", "-1"},
+	} {
+		_, _, err := runAt(t, srv.URL+"/v1", args...)
+		if err == nil || !strings.Contains(err.Error(), "must be 1 or more") {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("bad flags made %d requests", calls)
+	}
+	out, _, err := run(t, newFake(t), nil, "", "advisories", "--source", "nobody", "--json")
+	if err != nil || !strings.Contains(out, `"items": []`) || !strings.Contains(out, `"total": 0`) {
+		t.Errorf("want items: [], got err=%v\n%s", err, out)
 	}
 }

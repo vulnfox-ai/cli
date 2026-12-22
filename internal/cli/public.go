@@ -339,11 +339,17 @@ func (a *app) advisoriesCmd() *cobra.Command {
 		Example: "  vulnfox advisories --exploited\n  vulnfox advisories --source msrc\n  vulnfox advisories --distros",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if limit < 1 {
+				return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+			}
+			if maxPages < 1 {
+				return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
+			}
 			path := "/advisories"
 			if distros {
 				path += "/distros"
 			}
-			var items []map[string]any
+			items := []map[string]any{} // never null in --json
 			err := a.client().Walk(ctx(), path, nil, maxPages, func(rows []map[string]any) bool {
 				for _, it := range rows {
 					if exploited && !truthy(it["exploited"]) && !truthy(it["kev"]) {
