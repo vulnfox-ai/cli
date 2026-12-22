@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,59 +27,78 @@ func (a *app) searchCmd() *cobra.Command {
 		Example: "  vulnfox search log4j\n  vulnfox search fortios ssl vpn",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			q := strings.Join(args, " ")
-			var raw json.RawMessage
-			if err := a.client().Get(ctx(), "/search", url.Values{"q": {q}}, &raw); err != nil {
-				return a.explain(err)
-			}
-			if a.json {
-				return a.raw(&raw)
-			}
-			var res map[string]any
-			if err := json.Unmarshal(raw, &res); err != nil {
-				return err
-			}
-			t := ui.Table{Header: []string{
-				ui.T(a.lang, "col.type"), ui.T(a.lang, "col.id"), ui.T(a.lang, "col.sev"),
-				ui.T(a.lang, "col.cvss"), ui.T(a.lang, "col.kev"), ui.T(a.lang, "col.title"),
-			}}
-			for _, kind := range []string{"cve", "advisory", "incident", "news"} {
-				for i, it := range list(res, kind) {
-					if i >= limit {
-						break
-					}
-					m, _ := it.(map[string]any)
-					sev := str(m, "sev")
-					title := text(m["title"], a.lang)
-					if p := text(m["product"], a.lang); p != "" && kind == "cve" && !strings.Contains(title, p) {
-						title += " — " + p
-					}
-					if s := text(m["source"], a.lang); s != "" && kind != "cve" {
-						title = s + ": " + title
-					}
-					id := str(m, "id")
-					if kind == "news" || kind == "incident" {
-						id = str(m, "date")
-						if id == "" {
-							id = str(m, "published")
-						}
-						id = trimDate(id)
-					}
-					t.Add(ui.Cell{Text: ui.T(a.lang, "type."+kind), Dim: true}, ui.C(id),
-						ui.Cell{Text: ui.SevLabel(a.lang, sev), Sev: sev}, ui.C(cvssOrBlank(m)),
-						ui.Cell{Text: yes(truthy(m["kev"])), Sev: "kev"}, ui.C(title))
-				}
-			}
-			if len(t.Rows) == 0 {
-				a.printf("%s\n", ui.T(a.lang, "no_results"))
-				return nil
-			}
-			t.Render(a.out(), a.painter(), a.env.Width)
-			return nil
+			return a.search(strings.Join(args, " "), searchKinds, limit)
 		},
 	}
 	c.Flags().IntVarP(&limit, "limit", "n", 10, "max results per type")
 	return c
+}
+
+// searchKinds are the result types of /v1/search, in the order they are printed.
+var searchKinds = []string{"cve", "advisory", "incident", "news"}
+
+// search prints the /v1/search results of the given kinds (every kind for `vulnfox search`, only
+// "cve" for `vulnfox cve --search`). --json keeps the API answer, without the other kinds.
+func (a *app) search(q string, kinds []string, limit int) error {
+	if limit < 1 {
+		return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+	}
+	var raw json.RawMessage
+	if err := a.client().Get(ctx(), "/search", url.Values{"q": {q}}, &raw); err != nil {
+		return a.explain(err)
+	}
+	if a.json && len(kinds) == len(searchKinds) {
+		return a.raw(&raw)
+	}
+	var res map[string]any
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	if a.json {
+		for _, k := range searchKinds {
+			if !slices.Contains(kinds, k) {
+				delete(res, k)
+			}
+		}
+		return a.raw(res)
+	}
+	t := ui.Table{Header: []string{
+		ui.T(a.lang, "col.type"), ui.T(a.lang, "col.id"), ui.T(a.lang, "col.sev"),
+		ui.T(a.lang, "col.cvss"), ui.T(a.lang, "col.kev"), ui.T(a.lang, "col.title"),
+	}}
+	for _, kind := range kinds {
+		for i, it := range list(res, kind) {
+			if i >= limit {
+				break
+			}
+			m, _ := it.(map[string]any)
+			sev := str(m, "sev")
+			title := text(m["title"], a.lang)
+			if p := text(m["product"], a.lang); p != "" && kind == "cve" && !strings.Contains(title, p) {
+				title += " — " + p
+			}
+			if s := text(m["source"], a.lang); s != "" && kind != "cve" {
+				title = s + ": " + title
+			}
+			id := str(m, "id")
+			if kind == "news" || kind == "incident" {
+				id = str(m, "date")
+				if id == "" {
+					id = str(m, "published")
+				}
+				id = trimDate(id)
+			}
+			t.Add(ui.Cell{Text: ui.T(a.lang, "type."+kind), Dim: true}, ui.C(id),
+				ui.Cell{Text: ui.SevLabel(a.lang, sev), Sev: sev}, ui.C(cvssOrBlank(m)),
+				ui.Cell{Text: yes(truthy(m["kev"])), Sev: "kev"}, ui.C(title))
+		}
+	}
+	if len(t.Rows) == 0 {
+		a.printf("%s\n", ui.T(a.lang, "no_results"))
+		return nil
+	}
+	t.Render(a.out(), a.painter(), a.env.Width)
+	return nil
 }
 
 func cvssOrBlank(m map[string]any) string {
@@ -96,12 +116,32 @@ func trimDate(s string) string {
 }
 
 func (a *app) cveCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:     "cve <CVE-ID>",
-		Short:   "Show a CVE: severity, EPSS, KEV, fixed versions and what to do",
-		Example: "  vulnfox cve CVE-2021-44228\n  vulnfox cve cve-2024-3400 --json",
-		Args:    cobra.ExactArgs(1),
+	var o cveListOpts
+	c := &cobra.Command{
+		Use:   "cve <CVE-ID> | --list [--urgent|--new|--kev] | --search <words>",
+		Short: "Show a CVE (severity, EPSS, KEV, fixed versions, what to do) or list CVEs like the site",
+		Example: "  vulnfox cve CVE-2021-44228\n  vulnfox cve cve-2024-3400 --json\n" +
+			"  vulnfox cve --list --urgent\n  vulnfox cve --list --new --severity critical\n" +
+			"  vulnfox cve --list --kev --days 30\n  vulnfox cve --search fortios ssl vpn",
+		Args: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case o.search:
+				return cobra.MinimumNArgs(1)(cmd, args)
+			case o.listing():
+				return cobra.NoArgs(cmd, args)
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := o.check(); err != nil {
+				return err
+			}
+			if o.search {
+				return a.search(strings.Join(args, " "), []string{"cve"}, o.limit(10))
+			}
+			if o.listing() {
+				return a.listCVEs(o)
+			}
 			id := strings.ToUpper(strings.TrimSpace(args[0]))
 			if !cveRe.MatchString(id) {
 				return fmt.Errorf("%q is not a CVE ID (CVE-YYYY-NNNN)", args[0])
@@ -121,6 +161,8 @@ func (a *app) cveCmd() *cobra.Command {
 			return nil
 		},
 	}
+	o.flags(c)
+	return c
 }
 
 func (a *app) showCVE(d map[string]any) {
@@ -236,62 +278,7 @@ func (a *app) kevCmd() *cobra.Command {
 		Example: "  vulnfox kev\n  vulnfox kev --days 30 --vendor fortinet",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
-			v := strings.ToLower(strings.TrimSpace(vendor))
-			var items []map[string]any
-			// The API sorts by KEV date, newest first: once a page reaches past --days the rest
-			// is older. That is checked, not assumed: if any row comes out of order (an old
-			// server, a date corrected between pages), it keeps reading to the end.
-			ordered, last := true, "9999-99-99"
-			err := a.client().Walk(ctx(), "/kev", nil, maxPages, func(rows []map[string]any) bool {
-				older := false
-				for _, it := range rows {
-					d := str(it, "kev")
-					if d > last {
-						ordered = false
-					}
-					last = d
-					if d < since {
-						older = true
-						continue
-					}
-					if v != "" && !matchVendor(it, v) {
-						continue
-					}
-					items = append(items, it)
-				}
-				return !older || !ordered
-			})
-			truncated, err := a.partial(err, maxPages)
-			if err != nil {
-				return err
-			}
-			sort.SliceStable(items, func(i, j int) bool { return str(items[i], "kev") > str(items[j], "kev") })
-			if len(items) > limit {
-				items = items[:limit]
-			}
-			if a.json {
-				return a.raw(map[string]any{"days": days, "total": len(items), "items": items, "truncated": truncated})
-			}
-			if len(items) == 0 {
-				a.printf("%s\n", ui.T(a.lang, "no_results"))
-				return nil
-			}
-			t := ui.Table{Header: []string{
-				ui.T(a.lang, "col.added"), ui.T(a.lang, "col.id"), ui.T(a.lang, "col.cvss"),
-				ui.T(a.lang, "col.vendor"), ui.T(a.lang, "col.title"),
-			}}
-			for _, it := range items {
-				un := obj(it, "untrusted")
-				rw := ""
-				if truthy(it["rw"]) {
-					rw = " [ransomware]"
-				}
-				t.Add(ui.C(str(it, "kev")), ui.Cell{Text: str(it, "id"), Sev: "kev"}, ui.C(cvssText(it, "cvss")),
-					ui.C(text(un["vendor"], a.lang)), ui.C(text(un["name"], a.lang)+rw))
-			}
-			t.Render(a.out(), a.painter(), a.env.Width)
-			return nil
+			return a.listKEV(days, limit, maxPages, vendor)
 		},
 	}
 	c.Flags().IntVar(&days, "days", 7, "added in the last N days")
@@ -299,6 +286,73 @@ func (a *app) kevCmd() *cobra.Command {
 	c.Flags().StringVar(&vendor, "vendor", "", "only this vendor (e.g. fortinet)")
 	c.Flags().IntVarP(&limit, "limit", "n", 50, "max rows")
 	return c
+}
+
+// listKEV prints the CVEs added to KEV in the last `days` days (`vulnfox kev` and
+// `vulnfox cve --list --kev`).
+func (a *app) listKEV(days, limit, maxPages int, vendor string) error {
+	if limit < 1 {
+		return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+	}
+	if maxPages < 1 {
+		return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
+	}
+	since := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
+	v := strings.ToLower(strings.TrimSpace(vendor))
+	items := []map[string]any{} // never null in --json
+	// The API sorts by KEV date, newest first: once a page reaches past --days the rest
+	// is older. That is checked, not assumed: if any row comes out of order (an old
+	// server, a date corrected between pages), it keeps reading to the end.
+	ordered, last := true, "9999-99-99"
+	err := a.client().Walk(ctx(), "/kev", nil, maxPages, func(rows []map[string]any) bool {
+		older := false
+		for _, it := range rows {
+			d := str(it, "kev")
+			if d > last {
+				ordered = false
+			}
+			last = d
+			if d < since {
+				older = true
+				continue
+			}
+			if v != "" && !matchVendor(it, v) {
+				continue
+			}
+			items = append(items, it)
+		}
+		return !older || !ordered
+	})
+	truncated, err := a.partial(err, maxPages)
+	if err != nil {
+		return err
+	}
+	sort.SliceStable(items, func(i, j int) bool { return str(items[i], "kev") > str(items[j], "kev") })
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	if a.json {
+		return a.raw(map[string]any{"days": days, "total": len(items), "items": items, "truncated": truncated})
+	}
+	if len(items) == 0 {
+		a.printf("%s\n", ui.T(a.lang, "no_results"))
+		return nil
+	}
+	t := ui.Table{Header: []string{
+		ui.T(a.lang, "col.added"), ui.T(a.lang, "col.id"), ui.T(a.lang, "col.cvss"),
+		ui.T(a.lang, "col.vendor"), ui.T(a.lang, "col.title"),
+	}}
+	for _, it := range items {
+		un := obj(it, "untrusted")
+		rw := ""
+		if truthy(it["rw"]) {
+			rw = " [ransomware]"
+		}
+		t.Add(ui.C(str(it, "kev")), ui.Cell{Text: str(it, "id"), Sev: "kev"}, ui.C(cvssText(it, "cvss")),
+			ui.C(text(un["vendor"], a.lang)), ui.C(text(un["name"], a.lang)+rw))
+	}
+	t.Render(a.out(), a.painter(), a.env.Width)
+	return nil
 }
 
 // defaultMaxPages bounds a list walk (100 rows per page, each page counts for the quota). Hitting
