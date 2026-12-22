@@ -109,6 +109,7 @@ func NewRoot(env Env) *cobra.Command {
 		a.authCmd(), a.searchCmd(), a.cveCmd(), a.kevCmd(), a.advisoriesCmd(),
 		a.watchCmd(), a.stackCmd(), a.webhookCmd(), a.scanCmd(), a.mcpCmd(), a.versionCmd(),
 	)
+	root.AddCommand(a.incidentCmd()) // on its own line so it does not conflict with other new commands
 	return root
 }
 
