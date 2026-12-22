@@ -48,9 +48,9 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
 | `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
-| `vulnfox incident [--hot\|--recent] [--kind X] [--search words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
+| `vulnfox incident [--hot\|--recent] [--kind X] [--search words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
 | `vulnfox webhook [add\|rm\|test\|rotate\|deliveries\|verify]` | Signed webhooks that receive your alerts as JSON |
@@ -58,21 +58,6 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
 (also `$NO_COLOR`), `--api` (default `https://api.vulnfox.ai/v1`, or `$VULNFOX_API`).
-
-### Incidents
-
-```sh
-vulnfox incident --list --hot              # like the Incidents page: hottest first
-vulnfox incident --recent --kind ransomware --region latam
-vulnfox incident --search hospital         # every word must match (accents ignored)
-vulnfox incident 20261219-a1b2c3           # one incident: summary, CVEs and its news sources
-```
-
-The same data and labels as the site's Incidents pages (the last 30 days). Filters: `--kind`
-(`ransomware`, `breach`, `exploitation`, `supply_chain`, `zero_day`, `active`, `campaign`, `ddos`,
-`other`), `--sector`, `--region` (`latam`, `es`, `na`, `eu`, `apac`, `other`, `unknown`) and
-`--cve` (only incidents that involve a CVE). Victim, attacker, titles and summaries come from news
-outlets and AI: they are printed as plain text and live under `untrusted` in `--json`.
 
 ### Scan in CI
 
@@ -162,6 +147,21 @@ vulnfox webhook verify --secret "$SECRET" --id msg_… --timestamp 1764590400 \
 Every alert from your stacks and watchlist is POSTed as JSON as it happens. Signatures follow
 [Standard Webhooks](https://www.standardwebhooks.com), so its libraries verify them too.
 `verify` checks a captured delivery locally, to debug your receiver.
+
+### Incidents
+
+```sh
+vulnfox incident --list --hot              # like the Incidents page: hottest first
+vulnfox incident --recent --kind ransomware --region latam
+vulnfox incident --search hospital         # every word must match (accents ignored)
+vulnfox incident 20261219-a1b2c3           # one incident: summary, CVEs and its news sources
+```
+
+The same data and labels as the site's Incidents pages (the last 30 days). Filters: `--kind`
+(`ransomware`, `breach`, `exploitation`, `supply_chain`, `zero_day`, `active`, `campaign`, `ddos`,
+`other`), `--sector`, `--region` (`latam`, `es`, `na`, `eu`, `apac`, `other`, `unknown`) and
+`--cve` (only incidents that involve a CVE). Victim, attacker, titles and summaries come from news
+outlets and AI: they are printed as plain text and live under `untrusted` in `--json`.
 
 ### MCP
 
