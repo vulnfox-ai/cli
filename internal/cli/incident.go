@@ -1,0 +1,404 @@
+package cli
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/vulnfox-ai/cli/internal/ui"
+)
+
+// incidentRe is the shape of incident IDs: day of the first story and a short hash.
+var incidentRe = regexp.MustCompile(`^\d{8}-[0-9a-f]{6}$`)
+
+// Closed lists of the incident fields, as on the site's filters.
+var (
+	incidentKinds   = []string{"ransomware", "breach", "exploitation", "supply_chain", "zero_day", "active", "campaign", "ddos", "other"}
+	incidentSectors = []string{"government", "health", "finance", "education", "technology", "telecom", "energy", "manufacturing", "retail", "transport", "media", "defense", "other", "unknown"}
+	incidentRegions = []string{"latam", "es", "na", "eu", "apac", "other", "unknown"}
+)
+
+type incidentFilter struct {
+	kind, sector, region string
+	withCVE              bool
+	words                []string
+}
+
+func (a *app) incidentCmd() *cobra.Command {
+	var f incidentFilter
+	var listFlag, hot, recent, search bool
+	var limit, maxPages int
+	c := &cobra.Command{
+		Use:     "incident [ID | --search words…]",
+		Aliases: []string{"incidents"},
+		Short:   "Incidents and hacks from the news of the last 30 days (or one incident by ID)",
+		Long: "Incidents and hacks from the news of the last 30 days, like the Incidents page of the site.\n\n" +
+			"Without arguments it lists them, hottest first (more outlets, more recent). With an ID it shows that\n" +
+			"incident: summary, CVEs, victim, attacker and the news stories it comes from.",
+		Example: "  vulnfox incident --list --hot\n  vulnfox incident --recent --kind ransomware --region latam\n" +
+			"  vulnfox incident --search hospital\n  vulnfox incident 20261219-a1b2c3",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if limit < 1 {
+				return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+			}
+			if maxPages < 1 {
+				return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
+			}
+			if hot && recent {
+				return fmt.Errorf("--hot and --recent cannot be used together")
+			}
+			for _, v := range []struct {
+				name, val string
+				ok        []string
+			}{
+				{"kind", f.kind, incidentKinds}, {"sector", f.sector, incidentSectors}, {"region", f.region, incidentRegions},
+			} {
+				if v.val != "" && !slices.Contains(v.ok, v.val) {
+					return fmt.Errorf("--%s %q: use one of %s", v.name, v.val, strings.Join(v.ok, ", "))
+				}
+			}
+			if search {
+				f.words = strings.Fields(fold(strings.Join(args, " ")))
+				args = nil
+			}
+			if len(args) > 1 || (len(args) == 1 && listFlag) {
+				return fmt.Errorf(ui.T(a.lang, "inc.bad_id"), strings.Join(args, " "), strings.Join(args, " "))
+			}
+			if len(args) == 1 {
+				id := strings.ToLower(strings.TrimSpace(args[0]))
+				if !incidentRe.MatchString(id) {
+					return fmt.Errorf(ui.T(a.lang, "inc.bad_id"), args[0], args[0])
+				}
+				return a.showIncident(id, maxPages)
+			}
+			return a.listIncidents(f, recent, limit, maxPages)
+		},
+	}
+	fl := c.Flags()
+	fl.BoolVar(&listFlag, "list", false, "list incidents (the default without an ID)")
+	fl.BoolVar(&hot, "hot", false, "hottest first: more outlets and more recent (the default)")
+	fl.BoolVar(&recent, "recent", false, "most recently updated first")
+	fl.BoolVar(&search, "search", false, "treat the arguments as words to look for (all must match)")
+	fl.StringVar(&f.kind, "kind", "", "only this type: "+strings.Join(incidentKinds, ", "))
+	fl.StringVar(&f.sector, "sector", "", "only this sector: "+strings.Join(incidentSectors, ", "))
+	fl.StringVar(&f.region, "region", "", "only this region: "+strings.Join(incidentRegions, ", "))
+	fl.BoolVar(&f.withCVE, "cve", false, "only incidents that involve a CVE")
+	fl.IntVarP(&limit, "limit", "n", 30, "max rows")
+	fl.IntVar(&maxPages, "max-pages", defaultMaxPages, "stop after N pages of 100 rows (warns if cut)")
+	return c
+}
+
+// readIncidents walks /incidents (the API keeps the last 30 days) until stop returns true, or to
+// the end: the API pages by creation date, and both orders of the site need every row.
+func (a *app) readIncidents(maxPages int, stop func(map[string]any) bool) ([]map[string]any, bool, error) {
+	var items []map[string]any
+	err := a.client().Walk(ctx(), "/incidents", nil, maxPages, func(rows []map[string]any) bool {
+		for _, it := range rows {
+			items = append(items, it)
+			if stop != nil && stop(it) {
+				return false
+			}
+		}
+		return true
+	})
+	truncated, err := a.partial(err, maxPages)
+	return items, truncated, err
+}
+
+func (a *app) listIncidents(f incidentFilter, recent bool, limit, maxPages int) error {
+	all, truncated, err := a.readIncidents(maxPages, nil)
+	if err != nil {
+		return err
+	}
+	items := []map[string]any{} // never null in --json
+	for _, it := range all {
+		if a.incidentMatches(it, f) {
+			items = append(items, it)
+		}
+	}
+	sortIncidents(items, recent)
+	matched := len(items)
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	if a.json {
+		order := "hot"
+		if recent {
+			order = "recent"
+		}
+		return a.raw(map[string]any{"total": matched, "order": order, "items": items, "truncated": truncated})
+	}
+	if len(items) == 0 {
+		a.printf("%s\n", ui.T(a.lang, "inc.empty"))
+		return nil
+	}
+	l := a.lang
+	t := ui.Table{Header: []string{
+		ui.T(l, "inc.col.updated"), ui.T(l, "col.id"), ui.T(l, "inc.col.kind"), ui.T(l, "inc.col.outlets"),
+		ui.T(l, "inc.col.cve"), ui.T(l, "inc.col.title"),
+	}}
+	for _, it := range items {
+		kind := ui.T(l, "inc.kind."+incidentLabel(it))
+		if c := str(it, "confirmation"); c != "" && c != "confirmed" {
+			kind += " · " + ui.T(l, "inc.conf."+c)
+		}
+		outlets, _ := num(it, "outlets")
+		title := a.incidentTitle(it)
+		if v := a.incidentVictim(it); v != "" {
+			title += " — " + v
+		}
+		t.Add(ui.C(trimDate(str(it, "updated"))), ui.Cell{Text: str(it, "id"), Dim: true}, ui.C(kind),
+			ui.C(fmt.Sprintf("%.0f", outlets)), cveCell(it), ui.C(title))
+	}
+	t.Render(a.out(), a.painter(), a.env.Width)
+	if matched > len(items) {
+		a.printf("%s\n", a.painter().Dim(fmt.Sprintf(ui.T(l, "inc.shown"), len(items), matched)))
+	}
+	return nil
+}
+
+// sortIncidents puts the hottest first (score, as on the site), or the last updated with recent.
+func sortIncidents(items []map[string]any, recent bool) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if !recent {
+			si, _ := num(items[i], "score")
+			sj, _ := num(items[j], "score")
+			if si != sj {
+				return si > sj
+			}
+		}
+		if ti, tj := str(items[i], "updated"), str(items[j], "updated"); ti != tj {
+			return ti > tj
+		}
+		return str(items[i], "id") > str(items[j], "id")
+	})
+}
+
+// incidentLabel is the label the site shows: "active" for a confirmed or KEV exploitation.
+func incidentLabel(it map[string]any) string {
+	if l := str(it, "label"); l != "" {
+		return l
+	}
+	if k := str(it, "kind"); k != "" {
+		return k
+	}
+	return "other"
+}
+
+func (a *app) incidentMatches(it map[string]any, f incidentFilter) bool {
+	if f.kind != "" && str(it, "kind") != f.kind && str(it, "label") != f.kind {
+		return false
+	}
+	if f.sector != "" && str(it, "sector") != f.sector {
+		return false
+	}
+	if f.region != "" && str(it, "region") != f.region {
+		return false
+	}
+	if f.withCVE && len(list(it, "cves")) == 0 {
+		return false
+	}
+	if len(f.words) == 0 {
+		return true
+	}
+	hay := fold(strings.Join(a.incidentText(it), " "))
+	for _, w := range f.words {
+		if !strings.Contains(hay, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// incidentText is what --search looks in, the same as a row of the site: labels in both
+// languages, title, victim, attacker, country and CVE IDs.
+func (a *app) incidentText(it map[string]any) []string {
+	un := obj(it, "untrusted")
+	out := []string{str(it, "id"), str(it, "country"), text(un["victim"], a.lang), text(un["actor"], a.lang)}
+	for _, l := range []string{"es", "en"} {
+		out = append(out, ui.T(l, "inc.kind."+incidentLabel(it)), ui.T(l, "inc.sector."+str(it, "sector")),
+			ui.T(l, "inc.region."+str(it, "region")), text(obj(un, l)["untrusted_title"], l))
+	}
+	for _, s := range list(un, "sources") {
+		if m, ok := s.(map[string]any); ok {
+			out = append(out, text(m["title"], a.lang))
+		}
+	}
+	for _, c := range list(it, "cves") {
+		if m, ok := c.(map[string]any); ok {
+			out = append(out, str(m, "id"))
+		}
+	}
+	return out
+}
+
+// incidentTitle is the AI title in the reader's language, else the first story's title.
+func (a *app) incidentTitle(it map[string]any) string {
+	un := obj(it, "untrusted")
+	if t := text(obj(un, a.lang)["untrusted_title"], a.lang); t != "" {
+		return t
+	}
+	for _, s := range list(un, "sources") {
+		if m, ok := s.(map[string]any); ok {
+			if t := text(m["title"], a.lang); t != "" {
+				return t
+			}
+		}
+	}
+	return str(it, "id")
+}
+
+func (a *app) incidentVictim(it map[string]any) string {
+	if v := text(obj(it, "untrusted")["victim"], a.lang); v != "" {
+		return v
+	}
+	return ui.T(a.lang, "inc.unknown_victim")
+}
+
+// cveCell is the first CVE of an incident plus how many more, colored by the worst one.
+func cveCell(it map[string]any) ui.Cell {
+	cves := list(it, "cves")
+	if len(cves) == 0 {
+		return ui.C("")
+	}
+	rank := map[string]int{"low": 1, "medium": 2, "high": 3, "critical": 4}
+	first, worst, kev := "", "", false
+	for _, c := range cves {
+		m, _ := c.(map[string]any)
+		if first == "" {
+			first = str(m, "id")
+		}
+		if truthy(m["kev"]) {
+			kev = true
+		}
+		if s := str(m, "sev"); rank[s] > rank[worst] {
+			worst = s
+		}
+	}
+	txt := first
+	if len(cves) > 1 {
+		txt += fmt.Sprintf(" +%d", len(cves)-1)
+	}
+	if kev {
+		return ui.Cell{Text: txt + " KEV", Sev: "kev"}
+	}
+	return ui.Cell{Text: txt, Sev: worst}
+}
+
+func (a *app) showIncident(id string, maxPages int) error {
+	all, truncated, err := a.readIncidents(maxPages, func(it map[string]any) bool { return str(it, "id") == id })
+	if err != nil {
+		return err
+	}
+	var it map[string]any
+	for _, r := range all {
+		if str(r, "id") == id {
+			it = r
+		}
+	}
+	if it == nil {
+		msg := fmt.Sprintf(ui.T(a.lang, "inc.not_found"), id)
+		if truncated {
+			msg += fmt.Sprintf(" (--max-pages %d)", maxPages*2)
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	if a.json {
+		return a.raw(it)
+	}
+	p, l := a.painter(), a.lang
+	un := obj(it, "untrusted")
+	outlets, _ := num(it, "outlets")
+	badges := []string{ui.T(l, "inc.kind."+incidentLabel(it))}
+	if c := str(it, "confirmation"); c != "" {
+		badges = append(badges, ui.T(l, "inc.conf."+c))
+	}
+	badges = append(badges, plural(l, "inc.outlets", int(outlets)))
+	a.printf("%s  %s\n%s\n\n", p.Bold(id), strings.Join(badges, " · "), p.Bold(a.incidentTitle(it)))
+	line := func(label, value string) {
+		if value != "" {
+			a.printf("  %-16s %s\n", p.Dim(label), value)
+		}
+	}
+	line(ui.T(l, "inc.victim"), a.incidentVictim(it))
+	line(ui.T(l, "inc.actor"), text(un["actor"], l))
+	if s := str(it, "sector"); s != "" && s != "unknown" {
+		line(ui.T(l, "inc.sector"), ui.T(l, "inc.sector."+s))
+	}
+	if r := str(it, "region"); str(it, "country") != "" || (r != "" && r != "unknown") {
+		place := ui.T(l, "inc.region."+r)
+		if c := ui.Clean(str(it, "country")); c != "" {
+			place = c + " · " + place
+		}
+		line(ui.T(l, "inc.country"), place)
+	}
+	line(ui.T(l, "inc.first_seen"), trimDate(str(it, "created")))
+	line(ui.T(l, "inc.updated"), trimDate(str(it, "updated")))
+
+	a.printf("\n%s\n\n%s\n", p.Dim(ui.T(l, "untrusted")), p.Bold(ui.T(l, "summary")))
+	if s := text(obj(un, l)["untrusted_summary"], l); s != "" {
+		a.printf("%s\n", wrap(s, a.wrapWidth()))
+	} else {
+		a.printf("%s\n", p.Dim(ui.T(l, "inc.no_summary")))
+	}
+	if cves := list(it, "cves"); len(cves) > 0 {
+		a.printf("\n%s\n", p.Bold("CVE"))
+		for _, c := range cves {
+			m, _ := c.(map[string]any)
+			cid := ui.Clean(str(m, "id"))
+			if !truthy(m["known"]) {
+				a.printf("  %s  %s\n", cid, p.Dim(ui.T(l, "inc.not_tracked")))
+				continue
+			}
+			parts := []string{p.Sev(str(m, "sev"), ui.SevLabel(l, str(m, "sev")))}
+			if truthy(m["kev"]) {
+				parts = append(parts, p.Sev("kev", "KEV"))
+			}
+			if truthy(m["patched"]) {
+				parts = append(parts, ui.T(l, "inc.patched"))
+			}
+			a.printf("  %s  %s\n", cid, strings.Join(parts, " · "))
+		}
+	}
+	if srcs := list(un, "sources"); len(srcs) > 0 {
+		a.printf("\n%s\n", p.Bold(ui.T(l, "inc.sources")))
+		for _, s := range srcs {
+			m, _ := s.(map[string]any)
+			a.printf("  %s  %s: %s\n", trimDate(str(m, "published")), text(m["source"], l), text(m["title"], l))
+			if u := ui.Clean(str(m, "url")); strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") {
+				a.printf("  %s  %s\n", strings.Repeat(" ", 10), p.Dim(u))
+			}
+		}
+	}
+	a.printf("\n%s\n", p.Dim(wrap(ui.T(l, "inc.rules"), a.wrapWidth())))
+	a.printf("\n%s %s/%s/incident/%s/\n", p.Dim(ui.T(l, "more")+":"), a.site(), l, id)
+	return nil
+}
+
+// plural picks key.one or key.many for n.
+func plural(lang, key string, n int) string {
+	if n == 1 {
+		return fmt.Sprintf(ui.T(lang, key+".one"), n)
+	}
+	return fmt.Sprintf(ui.T(lang, key+".many"), n)
+}
+
+// fold lowercases s and drops the accents of Spanish and Portuguese letters, like the site's
+// filter (NFD without combining marks) for the letters that appear in practice.
+func fold(s string) string {
+	return accents.Replace(strings.ToLower(s))
+}
+
+var accents = strings.NewReplacer(
+	"á", "a", "à", "a", "â", "a", "ã", "a", "ä", "a",
+	"é", "e", "è", "e", "ê", "e", "ë", "e",
+	"í", "i", "ì", "i", "î", "i", "ï", "i",
+	"ó", "o", "ò", "o", "ô", "o", "õ", "o", "ö", "o",
+	"ú", "u", "ù", "u", "û", "u", "ü", "u",
+	"ñ", "n", "ç", "c",
+)
