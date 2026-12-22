@@ -70,7 +70,7 @@ func TestBriefingToday(t *testing.T) {
 			"How it works hasn't been made public yet.",
 			"CVE-2099-0001 · ",
 			"/en/cve/CVE-2099-0001/",
-			" 2. breach · 1 outlet",
+			" 2. " + kindName("en", "breach") + " · 1 outlet", // "Data breach" once the incidents texts are in
 			"Someone leaked widgets. Rotate keys.",
 			"/en/incident/inc-1/",
 		} {
@@ -93,7 +93,7 @@ func TestBriefingWeek(t *testing.T) {
 	for _, want := range []string{
 		"The week in security",
 		"2098-12-30 – 2099-01-05 · the 1 story the most outlets covered. About 1 minutes.",
-		" 1. 2099-01-02 · ransomware · KEV · 4 outlets",
+		" 1. 2099-01-02 · " + kindName("en", "ransomware") + " · KEV · 4 outlets",
 		"Big ransomware",
 		"Also this week: A DDoS.",
 		"/en/incidents/",
