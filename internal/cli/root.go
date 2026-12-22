@@ -99,6 +99,7 @@ func NewRoot(env Env) *cobra.Command {
 	root.SetIn(env.Stdin)
 	root.SetOut(env.Stdout)
 	root.SetErr(env.Stderr)
+	root.AddCommand(a.briefingCmd()) // on its own line so it does not conflict with other new commands
 	f := root.PersistentFlags()
 	f.BoolVar(&a.json, "json", false, "print the raw JSON answer")
 	f.StringVar(&a.langArg, "lang", "", "es or en (default: from $LANG)")
@@ -106,7 +107,7 @@ func NewRoot(env Env) *cobra.Command {
 	f.StringVar(&a.keyFlag, "key", "", "API key (default $VULNFOX_KEY or the saved one)")
 	f.BoolVar(&a.noColor, "no-color", false, "disable colors (also $NO_COLOR)")
 	root.AddCommand(
-		a.authCmd(), a.searchCmd(), a.cveCmd(), a.kevCmd(), a.advisoriesCmd(), a.briefingCmd(),
+		a.authCmd(), a.searchCmd(), a.cveCmd(), a.kevCmd(), a.advisoriesCmd(),
 		a.watchCmd(), a.stackCmd(), a.webhookCmd(), a.scanCmd(), a.mcpCmd(), a.versionCmd(),
 	)
 	return root

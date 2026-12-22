@@ -45,10 +45,10 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 | Command | What it does |
 |---|---|
 | `vulnfox search <text>` | Search CVEs, advisories, incidents and news |
+| `vulnfox briefing [--today\|--week]` | The site's security briefing: the stories of the day or the week |
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
 | `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
-| `vulnfox briefing [--today\|--week]` | The site's security briefing: the stories of the day or the week |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
@@ -58,18 +58,6 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
 (also `$NO_COLOR`), `--api` (default `https://api.vulnfox.ai/v1`, or `$VULNFOX_API`).
-
-### Briefing
-
-```sh
-vulnfox briefing --today      # what happened since yesterday, like the site's home page
-vulnfox briefing --week       # the stories the most outlets covered in 7 days
-vulnfox briefing --subscribe  # where to get it by email (the CLI never subscribes you)
-```
-
-The site's home page in one request: a few stories (incidents and CVEs), each explained in two
-sentences, with the CVEs behind them and a link to the full story. Titles and summaries come from
-external sources and AI: in `--json` they are under `untrusted`.
 
 ### Scan in CI
 
@@ -86,6 +74,18 @@ compared) never fail the build.
 `--sarif-out vulnfox.sarif` writes SARIF 2.1.0 for GitHub code scanning and `--summary-out
 "$GITHUB_STEP_SUMMARY"` adds a Markdown table to the job summary. On GitHub Actions, the
 [VulnFox action](https://github.com/vulnfox-ai/action) does all of this for you.
+
+### Briefing
+
+```sh
+vulnfox briefing --today      # what happened since yesterday, like the site's home page
+vulnfox briefing --week       # the stories the most outlets covered in 7 days
+vulnfox briefing --subscribe  # where to get it by email (the CLI never subscribes you)
+```
+
+The site's home page in one request: a few stories (incidents and CVEs), each explained in two
+sentences, with the CVEs behind them and a link to the full story. Titles and summaries come from
+external sources and AI: in `--json` they are under `untrusted`.
 
 ### Scan a repository
 
