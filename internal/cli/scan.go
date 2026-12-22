@@ -188,6 +188,8 @@ func (a *app) scanCmd() *cobra.Command {
 					var res map[string]any
 					if err := cl.Do(ctx(), http.MethodPost, "/scan", nil, body, &res); err != nil {
 						if !j.discovered || fatal(err) {
+							// Stop here: no partial result and no retry (a spent quota stays spent).
+							a.quotaSummary(summaryOut, err)
 							return fmt.Errorf("%s: %w", j.name, a.explain(err))
 						}
 						// One file failing does not stop a repository scan; it is listed.
@@ -282,6 +284,20 @@ func (a *app) scanCmd() *cobra.Command {
 	f.StringVar(&sarifOut, "sarif-out", "", "also write the findings as SARIF 2.1.0 (GitHub code scanning)")
 	f.StringVar(&summaryOut, "summary-out", "", "also write a Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
 	return c
+}
+
+// quotaSummary leaves the reason in --summary-out when a quota stopped the scan, so a CI job
+// summary does not end up empty. Nothing else is written: no findings, no SARIF.
+func (a *app) quotaSummary(path string, err error) {
+	var e *api.Error
+	if path == "" || !errors.As(err, &e) || e.Status != http.StatusTooManyRequests {
+		return
+	}
+	appendTo := path == a.env.Getenv("GITHUB_STEP_SUMMARY")
+	_ = writeReport(path, appendTo, func(w io.Writer) error {
+		_, err := fmt.Fprintf(w, "### VulnFox\n\n%s\n\n", md(a.rateText(e)))
+		return err
+	})
 }
 
 func chunks(purls []string) []map[string]any {

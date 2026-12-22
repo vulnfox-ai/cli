@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -213,9 +214,48 @@ func (a *app) explain(err error) error {
 	case 401:
 		return fmt.Errorf("%w: %s", e, fmt.Sprintf(ui.T(a.lang, "no_key"), a.site()))
 	case 429:
-		return fmt.Errorf("%w: rate limited, retry in %d s", e, e.RetryAfter)
+		return &ExitError{2, fmt.Errorf("%w: %s", e, a.rateText(e))}
 	}
 	return err
+}
+
+// now is the clock behind quota reset times (swapped in tests).
+var now = time.Now
+
+// rateText explains a 429: which quota ran out, its size and when to try again (from
+// Retry-After). The CLI never retries by itself: a spent scan quota stays spent until 00:00 UTC.
+func (a *app) rateText(e *api.Error) string {
+	if e.ScanQuota() {
+		msg := ui.T(a.lang, "scanq_nolim")
+		if e.Limit > 0 {
+			msg = fmt.Sprintf(ui.T(a.lang, "scanq"), e.Limit)
+		}
+		if e.RetryAfter > 0 {
+			at := now().UTC().Add(time.Duration(e.RetryAfter) * time.Second)
+			return msg + ". " + fmt.Sprintf(ui.T(a.lang, "scanq_reset"), at.Format("2006-01-02 15:04"), wait(e.RetryAfter))
+		}
+		return msg + ". " + ui.T(a.lang, "scanq_when")
+	}
+	msg := ui.T(a.lang, "rate_lim0")
+	if per := ui.T(a.lang, "per_"+e.Scope); e.Limit > 0 && (e.Scope == "minute" || e.Scope == "day") {
+		msg = fmt.Sprintf(ui.T(a.lang, "rate_lim"), e.Limit, per)
+	}
+	if e.RetryAfter > 0 {
+		msg += ". " + fmt.Sprintf(ui.T(a.lang, "retry_in"), wait(e.RetryAfter))
+	}
+	return msg
+}
+
+// wait writes a delay for people: 45 s, 12 min, 3 h 05 min.
+func wait(sec int) string {
+	switch {
+	case sec < 60:
+		return fmt.Sprintf("%d s", sec)
+	case sec < 3600:
+		return fmt.Sprintf("%d min", (sec+59)/60)
+	}
+	m := (sec + 59) / 60
+	return fmt.Sprintf("%d h %02d min", m/60, m%60)
 }
 
 func ctx() context.Context { return context.Background() }

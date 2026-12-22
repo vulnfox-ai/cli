@@ -40,6 +40,23 @@ vulnfox auth status
 or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests per minute and
 5,000 per day.
 
+### Quotas
+
+Besides the request limits of each key (per minute and per day), an account can have a daily
+scan quota, shared by all its keys and by every way of scanning: `vulnfox scan`, `vulnfox stack
+upload`, the GitHub action, the MCP `check_stack` tool and the web app. When it runs out the API
+answers `429` and the CLI:
+
+- stops at that request and does not retry: trying again before the reset fails the same way;
+- prints the quota size and when it resets (00:00 UTC, from `Retry-After`), for example:
+  `daily scan quota of the account reached: 50 per day, shared by all its keys (…). It resets at
+  2026-12-22 00:00 UTC (in 3 h 05 min). Not retried automatically: run it again then.`;
+- exits with code `2` (an error, never `1`), prints nothing on stdout with `--json` and writes no
+  SARIF, so a spent quota never looks like a clean scan; with `--summary-out` the reason goes to
+  the job summary.
+
+A spent request limit (`60 per minute`, `5000 per day`) is reported the same way with its wait.
+
 ## Commands
 
 | Command | What it does |
@@ -266,6 +283,8 @@ empieza con `es` (o con `--lang es`). Crea tu API key en <https://vulnfox.ai/es/
 `vulnfox scan` sin argumentos busca los archivos de dependencias del directorio actual y sus
 subproyectos (Java, Python, Node, Go y más; ver *Scan a repository*), no entra en `node_modules`,
 `.git` ni entornos virtuales, no sigue enlaces simbólicos y al final lista lo que no pudo revisar.
+Si la cuenta agota su cupo diario de escaneos, `scan` y `stack upload` terminan con código `2`,
+dicen el tamaño del cupo y a qué hora se renueva (00:00 UTC) y no reintentan solos (ver *Quotas*).
 
 ## License
 
