@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMCPURL(t *testing.T) {
@@ -80,5 +81,45 @@ func TestWalkReportsTruncation(t *testing.T) {
 	var tr *ErrTruncated
 	if !errors.As(err, &tr) || tr.Pages != 3 || n != 3 {
 		t.Fatalf("n=%d err=%v", n, err)
+	}
+}
+
+func TestQuotaErrorFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"rate_limited","scope":"scan","limit":50}`))
+	}))
+	defer srv.Close()
+	err := New(srv.URL+"/v1", "k", "t").Do(context.Background(), http.MethodPost, "/scan", nil, map[string]any{}, nil)
+	var e *Error
+	if !errors.As(err, &e) || !e.ScanQuota() || e.Limit != 50 || e.RetryAfter != 3600 || e.Code != "rate_limited" {
+		t.Fatalf("err = %#v", err)
+	}
+	for _, scope := range []string{"minute", "day", ""} {
+		if (&Error{Status: 429, Scope: scope}).ScanQuota() {
+			t.Errorf("scope %q taken as the scan quota", scope)
+		}
+	}
+	if (&Error{Status: 403, Scope: "scan"}).ScanQuota() {
+		t.Error("a 403 taken as the scan quota")
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 21, 21, 0, 0, 0, time.UTC)
+	cases := map[string]int{
+		"":                              0,
+		"120":                           120,
+		" 7 ":                           7,
+		"-5":                            0,
+		"soon":                          0,
+		"Tue, 22 Dec 2026 00:00:00 GMT": 3 * 3600,
+		"Mon, 21 Dec 2026 20:00:00 GMT": 0, // already past
+	}
+	for in, want := range cases {
+		if got := retryAfter(in, now); got != want {
+			t.Errorf("retryAfter(%q) = %d, want %d", in, got, want)
+		}
 	}
 }
