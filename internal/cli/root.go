@@ -106,9 +106,10 @@ func NewRoot(env Env) *cobra.Command {
 	f.StringVar(&a.keyFlag, "key", "", "API key (default $VULNFOX_KEY or the saved one)")
 	f.BoolVar(&a.noColor, "no-color", false, "disable colors (also $NO_COLOR)")
 	root.AddCommand(
-		a.authCmd(), a.searchCmd(), a.cveCmd(), a.kevCmd(), a.advisoriesCmd(), a.incidentCmd(),
+		a.authCmd(), a.searchCmd(), a.cveCmd(), a.kevCmd(), a.advisoriesCmd(),
 		a.watchCmd(), a.stackCmd(), a.webhookCmd(), a.scanCmd(), a.mcpCmd(), a.versionCmd(),
 	)
+	root.AddCommand(a.incidentCmd()) // on its own line so it does not conflict with other new commands
 	return root
 }
 
