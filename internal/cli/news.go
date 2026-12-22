@@ -28,6 +28,12 @@ func (a *app) newsCmd() *cobra.Command {
 			if days < 0 {
 				return errors.New("--days must be 0 or more")
 			}
+			if limit < 1 {
+				return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+			}
+			if maxPages < 1 {
+				return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
+			}
 			var since time.Time
 			switch {
 			case today:
@@ -55,7 +61,7 @@ func (a *app) newsCmd() *cobra.Command {
 }
 
 func (a *app) listNews(since time.Time, withCVEs bool, cve string, limit, maxPages int) error {
-	var items []map[string]any
+	items := []map[string]any{} // never null in --json
 	// The API sorts by publication, newest first, so the walk stops at --limit or once a page
 	// reaches past --today/--days. That order is checked, not assumed: if a row comes out of
 	// order it keeps reading.
