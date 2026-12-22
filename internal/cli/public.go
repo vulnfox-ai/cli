@@ -334,7 +334,7 @@ func (a *app) advisoriesCmd() *cobra.Command {
 	var limit, maxPages int
 	c := &cobra.Command{
 		Use:     "advisories",
-		Aliases: []string{"bulletins"},
+		Aliases: []string{"advisory", "bulletins"},
 		Short:   "Vendor and CERT security advisories (or Linux distros with --distros)",
 		Example: "  vulnfox advisories --exploited\n  vulnfox advisories --source msrc\n  vulnfox advisories --distros",
 		Args:    cobra.NoArgs,
@@ -391,6 +391,7 @@ func (a *app) advisoriesCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().Bool("list", false, "list the advisories (what the command does anyway, as on the site)")
 	c.Flags().BoolVar(&distros, "distros", false, "Red Hat and SUSE advisories (last 14 days)")
 	c.Flags().BoolVar(&exploited, "exploited", false, "only advisories with exploited CVEs")
 	c.Flags().StringVar(&source, "source", "", "only this source (msrc, cisco, fortinet, redhat, suse…)")
