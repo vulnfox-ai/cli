@@ -46,6 +46,7 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 |---|---|
 | `vulnfox search <text>` | Search CVEs, advisories, incidents and news |
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
+| `vulnfox cve --list [--urgent\|--new\|--kev]` | CVE lists like the site: what to patch first, new critical and high, KEV; `cve --search <words>` searches CVEs only |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
 | `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
@@ -57,6 +58,21 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
 (also `$NO_COLOR`), `--api` (default `https://api.vulnfox.ai/v1`, or `$VULNFOX_API`).
+
+### CVE lists
+
+```sh
+vulnfox cve --list --urgent                   # the home's "patch first" ranking (default for --list)
+vulnfox cve --list --new --severity critical  # critical CVEs published in the last 14 days
+vulnfox cve --list --kev --days 30            # same as `vulnfox kev --days 30`
+vulnfox cve --search fortios ssl vpn          # like `vulnfox search`, CVEs only
+```
+
+The same lists as the site. `--urgent` is the home's ranking: KEV additions of the last 30 days
+plus critical and high CVEs published in the last 14, with the reasons each one is there
+(exploited, critical, no auth needed, ransomware, high EPSS, recent). `--new` is the home's recent
+list, which only has critical and high CVEs, so `--severity` takes `critical`, `high` or both.
+Each list is one request; `--json` returns `{view, date, total, items}`.
 
 ### Scan in CI
 
