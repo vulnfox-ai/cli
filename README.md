@@ -59,21 +59,6 @@ or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests
 Global flags: `--json` (raw API answer), `--lang es|en` (default from `$LANG`), `--no-color`
 (also `$NO_COLOR`), `--api` (default `https://api.vulnfox.ai/v1`, or `$VULNFOX_API`).
 
-### CVE lists
-
-```sh
-vulnfox cve --list --urgent                   # the home's "patch first" ranking (default for --list)
-vulnfox cve --list --new --severity critical  # critical CVEs published in the last 14 days
-vulnfox cve --list --kev --days 30            # same as `vulnfox kev --days 30`
-vulnfox cve --search fortios ssl vpn          # like `vulnfox search`, CVEs only
-```
-
-The same lists as the site. `--urgent` is the home's ranking: KEV additions of the last 30 days
-plus critical and high CVEs published in the last 14, with the reasons each one is there
-(exploited, critical, no auth needed, ransomware, high EPSS, recent). `--new` is the home's recent
-list, which only has critical and high CVEs, so `--severity` takes `critical`, `high` or both.
-Each list is one request; `--json` returns `{view, date, total, items}`.
-
 ### Scan in CI
 
 ```sh
@@ -134,6 +119,21 @@ was checked in full:
 
 Exit codes are the same as above, and `2` also when no supported file was found or any file
 failed, so a broken lockfile never looks like a clean result.
+
+### CVE lists
+
+```sh
+vulnfox cve --list --urgent                   # the home's "patch first" ranking (default for --list)
+vulnfox cve --list --new --severity critical  # critical CVEs published in the last 14 days
+vulnfox cve --list --kev --days 30            # same as `vulnfox kev --days 30`
+vulnfox cve --search fortios ssl vpn          # like `vulnfox search`, CVEs only
+```
+
+The same lists as the site. `--urgent` is the home's ranking: KEV additions of the last 30 days
+plus critical and high CVEs published in the last 14, with the reasons each one is there
+(exploited, critical, no auth needed, ransomware, high EPSS, recent). `--new` is the home's recent
+list, which only has critical and high CVEs, so `--severity` takes `critical`, `high` or both.
+Each list is one request; `--json` returns `{view, date, total, items}`.
 
 ### Scan a container image
 
