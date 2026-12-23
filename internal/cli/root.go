@@ -89,7 +89,7 @@ func NewRoot(env Env) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "vulnfox",
 		Short:         "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans",
-		Long:          "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans.\n\nPublic commands work without a key. Account commands need an API key: create it at https://vulnfox.ai/app/ and run `vulnfox auth login` (or export VULNFOX_KEY).",
+		Long:          "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans.\n\nCommands that read VulnFox data need an API key: create it at https://vulnfox.ai/app/ and run `vulnfox auth login` (or export VULNFOX_KEY).",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       Version,
