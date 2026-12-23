@@ -29,8 +29,9 @@ go install github.com/vulnfox-ai/cli/cmd/vulnfox@latest
 
 ## API key
 
-Public commands (`search`, `cve`, `kev`, `advisories`) work without a key. Your watchlist, stacks,
-`scan` and `mcp serve` need one: create it at <https://vulnfox.ai/app/> (it is shown once), then
+Every command that reads VulnFox data needs a key, also `search`, `cve`, `kev` and `advisories`
+(without one they answer 401 with these steps). Create the key at <https://vulnfox.ai/app/> (it
+is shown once), then
 
 ```sh
 vulnfox auth login        # paste the key; it is saved to ~/.config/vulnfox/config.json (0600)
@@ -38,7 +39,8 @@ vulnfox auth status
 ```
 
 or export `VULNFOX_KEY` (best for CI). During the beta each key gets 60 requests per minute and
-5,000 per day.
+5,000 per day. If VulnFox turns on account-wide quotas, those limits belong to the account and
+are shared by all its keys: the CLI, the GitHub action and the MCP server.
 
 ### Quotas
 
