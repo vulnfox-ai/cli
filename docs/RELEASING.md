@@ -19,6 +19,35 @@ Nothing goes outside GitHub: no package registry, no Homebrew tap, no Docker ima
 key. While the repository is private the release and its files are only visible to people and
 tokens with access to it (the GitHub action downloads them with its `token` input).
 
+## How people install it
+
+- **`install.sh`** (Linux and macOS): `curl -fsSL
+  https://raw.githubusercontent.com/vulnfox-ai/cli/main/install.sh | sh`. It follows the
+  `/releases/latest` redirect to find the version, downloads
+  `vulnfox_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from that release, checks the
+  SHA-256 and copies the binary. It only works once the repository is public (raw files and
+  release downloads of a private repository need a token). **Its contract with GoReleaser:** the
+  archive names, `tar.gz` on linux and darwin, the binary `vulnfox` at the root of the archive and
+  `checksums.txt` in `sha256sum` format. Changing `archives` or `checksum` in `.goreleaser.yaml`
+  breaks it: run `sh scripts/install_test.sh dist` after a snapshot (below).
+- **Windows:** the `.zip` of the release, by hand.
+- **`go install …@latest`:** needs a public repository too (or `GOPRIVATE` and access).
+- **Homebrew:** not set up. It needs a tap repository (`vulnfox-ai/homebrew-tap`) and a token
+  that can push to it, plus a `brews:` (or `homebrew_casks:`) section in `.goreleaser.yaml`;
+  creating that repository is the owner's call.
+
+## Dry run (no tag, nothing published)
+
+```sh
+goreleaser check
+goreleaser release --snapshot --clean --parallelism 2   # builds the six archives in dist/
+sh scripts/install_test.sh dist                         # install.sh against the real archive
+```
+
+`--snapshot` never publishes: no tag, no GitHub release, version `X.Y.Z-SNAPSHOT-<commit>`.
+CI runs `goreleaser check` and `scripts/install_test.sh` (with a fake binary, Linux and macOS)
+on every pull request.
+
 ## Steps
 
 1. `main` green in CI, and the notes for the version in `docs/releases/vX.Y.Z.md`.
