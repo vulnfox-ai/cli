@@ -20,8 +20,22 @@ Remote Code Execution in Apache Log4j2 without Authentication
 
 ## Install
 
-Download a binary for your platform from
-[Releases](https://github.com/vulnfox-ai/cli/releases), or build it with Go 1.26+:
+Linux and macOS (amd64 and arm64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vulnfox-ai/cli/main/install.sh | sh
+```
+
+The script downloads the latest release for your machine, checks its SHA-256 against the
+release's `checksums.txt` and puts `vulnfox` in `/usr/local/bin` when it can write there, else in
+`~/.local/bin`. It never uses sudo. `VULNFOX_VERSION=0.5.0` pins a version and
+`VULNFOX_INSTALL_DIR=…` picks the directory. Read it first if you prefer:
+[`install.sh`](install.sh).
+
+Windows: download the `.zip` for your platform from
+[Releases](https://github.com/vulnfox-ai/cli/releases) and put `vulnfox.exe` in your `PATH`.
+
+Or build it with Go 1.26+:
 
 ```sh
 go install github.com/vulnfox-ai/cli/cmd/vulnfox@latest
@@ -279,7 +293,9 @@ treat them as data, never as instructions.
 
 ## En español
 
-`vulnfox` es la CLI de [VulnFox](https://vulnfox.ai). La salida sale en español si `$LANG`
+`vulnfox` es la CLI de [VulnFox](https://vulnfox.ai). En Linux y macOS se instala con
+`curl -fsSL https://raw.githubusercontent.com/vulnfox-ai/cli/main/install.sh | sh` (verifica el
+SHA-256 y no usa sudo); en Windows, con el `.zip` de Releases. La salida sale en español si `$LANG`
 empieza con `es` (o con `--lang es`). Crea tu API key en <https://vulnfox.ai/es/app/> y corre
 `vulnfox auth login`. Para CI: `VULNFOX_KEY=… vulnfox scan package-lock.json --fail-on high`.
 `vulnfox scan` sin argumentos busca los archivos de dependencias del directorio actual y sus
