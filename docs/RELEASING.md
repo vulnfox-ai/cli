@@ -78,8 +78,9 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
    checks everything again after the approval; if `main` moved or the tag appeared, it stops.
 4. Review the draft release (six archives plus `checksums.txt`, notes, target commit) and
    publish it by hand (`gh release edit vX.Y.Z -R vulnfox-ai/cli --draft=false`, or the web UI).
-   Publishing creates the tag on the SHA; with immutable releases the tag and the files can no
-   longer change.
+   **Pending:** while "Freeze tags" covers every tag, publishing is expected to be refused (step 4
+   of the setup). Once a proven route exists, publishing creates the tag on the SHA, and immutable
+   releases lock the tag and the files.
 5. Verify as anyone would (needs gh 2.67 or newer for `gh attestation`):
 
    ```sh
@@ -100,7 +101,8 @@ Today the repository blocks this flow on purpose, and nothing here changes that:
 - The **"Freeze tags"** ruleset blocks creating, updating and deleting every tag, with no bypass,
   so publishing a release (which creates its tag) is expected to be refused.
 
-Suggested changes, in this order. None adds a bypass, none opens `push`, none deletes anything.
+Suggested changes, in this order. None adds a bypass, opens `push`, opens tag creation or deletes
+anything.
 
 1. **Environment `release`** (Settings, Environments): required reviewer the owner, deployment
    branches `main` only. No secrets.
@@ -132,18 +134,31 @@ Suggested changes, in this order. None adds a bypass, none opens `push`, none de
    `push` stays blocked for every workflow, so CI still never runs on `main`; the guard does not
    need it. `evaluate` mode needs GitHub Enterprise, so it cannot be tried first; `active` is safe
    here because `publish` defaults to `false` and the guard refuses anything else.
-4. **Tags without any bypass:**
-   - edit "Freeze tags": add `exclude: refs/tags/v*.*.*` (fnmatch, `*` does not cross `/`). Every
-     other tag stays frozen;
-   - add a tag ruleset "Release tags" on `refs/tags/v*.*.*` with "Restrict updates" and
-     "Restrict deletions" only, **no** "Restrict creations" and an empty bypass list.
+4. **Tags: "Freeze tags" stays as it is. Publishing is pending, not part of this setup.** With
+   steps 1 to 3 the flow can do dry runs and create drafts (a draft does not create its tag).
+   Publishing a draft creates the tag, and "Freeze tags" is expected to refuse it. Do not open tag
+   creation to everyone with write access: a tag created by someone else before publishing (the
+   guard runs before the draft, publishing comes later) would be accepted by users who pin it, and
+   the goal is that no arbitrary tag can exist.
 
-   Publishing the draft can then create its tag; nobody can move or delete it, and immutable
-   releases lock it too. Trade-off: anyone with write access can create a `vX.Y.Z` tag. Nothing
-   builds or publishes from a tag, the installer follows releases (not tags), and the guard refuses
-   a version whose tag exists, so the worst case is a burned version number: use the next patch.
-   Alternative with "Restrict creations": its only bypass candidates are roles, teams or GitHub
-   Apps (no single user, and GitHub Actions is not listed), so it means a bypass; not recommended.
+   **Preconditions before turning on any tag route** (all of them; none is met by this change):
+   - creating `refs/tags/v*.*.*` is restricted to **one authorized publishing identity** (for
+     example a team with only the owner, or a dedicated GitHub App), as the only bypass of a
+     ruleset that restricts **creation** of that pattern alone. No role bypass (admin, maintain,
+     write), no bypass on any other rule;
+   - updating and deleting `refs/tags/v*.*.*` stay blocked by a **separate** ruleset with no
+     bypass, and immutable releases are on;
+   - every other tag stays frozen by "Freeze tags", which excludes only `refs/tags/v*.*.*`;
+   - right before publishing, the owner checks that the draft targets the guarded SHA and that no
+     `vX.Y.Z` tag exists (`gh api repos/vulnfox-ai/cli/git/matching-refs/tags/v`), then runs
+     `scripts/release_verify.sh` after publishing;
+   - the route is **proven** first in a test repository with the same rulesets: publishing a draft
+     as the authorized identity creates the tag, and creating the tag as any other write user
+     (push, API, release UI) is refused. The docs do not say whether publishing a release is
+     checked against "Restrict creations", so this cannot be assumed.
+
+   Until that proof exists there is no tested route: keep "Freeze tags", leave publishing pending,
+   and make no promise about tags. This change gives no guarantee about who can create a tag.
 5. Keep "Main via tested PR" as it is: the guard relies on it (PRs only, branch up to date,
    required checks, no force push).
 
@@ -153,11 +168,11 @@ Checked against the official docs on 2026-12-27:
 [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository),
 [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases).
 Not stated in the docs: how two policies on the same workflow combine (avoided by the exclude),
-and whether publishing a release is checked against "Restrict creations" (avoided by not using
-it). Not tried live: changing settings is out of scope for this change.
+and whether publishing a release is checked against "Restrict creations" (why step 4 needs a
+proof first). Not tried live: changing settings is out of scope for this change.
 
-**Rollback of the setup:** remove the `exclude` from both rulesets, delete the "Release tags"
-ruleset and the "Release by owner" policy. Everything is refused and frozen again.
+**Rollback of the setup:** remove the `exclude` from "PR events only" and delete the "Release by
+owner" policy. "Freeze tags" was never changed.
 
 ## Limits and known cases
 
