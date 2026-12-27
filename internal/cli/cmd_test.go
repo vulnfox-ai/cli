@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ type fakeAPI struct {
 	bodies   []map[string]any // every /v1/scan body, in order
 	lastUA   string
 	mcpVer   []string
+	mu       sync.Mutex // the CLI may send MCP requests concurrently
 }
 
 func newFake(t *testing.T) *fakeAPI {
@@ -149,7 +151,9 @@ func newFake(t *testing.T) *fakeAPI {
 			io.WriteString(w, `{"error":"invalid_key"}`)
 			return
 		}
+		f.mu.Lock()
 		f.mcpVer = append(f.mcpVer, r.Header.Get("MCP-Protocol-Version"))
+		f.mu.Unlock()
 		var m map[string]any
 		json.NewDecoder(r.Body).Decode(&m)
 		if m["id"] == nil {
@@ -363,9 +367,11 @@ func TestMCPServe(t *testing.T) {
 	if len(lines) != 2 || !strings.Contains(lines[0], `"protocolVersion":"2025-06-18"`) || !strings.Contains(lines[1], `"tools"`) {
 		t.Fatalf("stdout:\n%s", out)
 	}
+	f.mu.Lock()
 	if f.mcpVer[0] != "" || f.mcpVer[1] != "2025-06-18" || f.mcpVer[2] != "2025-06-18" {
 		t.Errorf("MCP-Protocol-Version headers: %v", f.mcpVer)
 	}
+	f.mu.Unlock()
 	env["VULNFOX_KEY"] = "vf_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	out, _, _ = run(t, f, env, `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`+"\n", "mcp", "serve")
 	var m struct {
