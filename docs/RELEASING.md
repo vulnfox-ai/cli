@@ -1,27 +1,32 @@
 # Releasing the CLI
 
-A release is started **by hand, by the owner, from `main`, on the exact commit that CI tested**.
+A release is started **by hand, by the owner, from `main`, on a commit whose files CI tested**.
 Tags do not trigger anything: `.github/workflows/release.yml` only has `workflow_dispatch`.
+
+CI runs only on `pull_request` (the "PR events only" policy), so commits on `main` have no checks
+of their own. The guard therefore takes its evidence from the CI run on the **head of the merged
+PR** and proves that the release commit has exactly those files (below).
 
 ## Flow
 
 ```mermaid
 flowchart LR
-  A[PR merged into main<br/>required checks green] --> B[Owner runs release<br/>version, sha, publish=false]
+  A[PR merged into main<br/>CI green on its head] --> B[Owner runs release<br/>version, sha, publish=false]
   B --> C[verify: release_guard.sh]
   C --> D[build: tests + 6 archives<br/>no token, no publish]
   D --> E[artifact, 3 days]
   E --> F[Owner runs again<br/>publish=true]
-  F --> G[draft: provenance +<br/>DRAFT release]
+  F --> F2[approve environment release]
+  F2 --> G[draft: guard again,<br/>provenance, DRAFT release]
   G --> H[Owner reviews and publishes<br/>tag created, release immutable]
   H --> I[release_verify.sh]
 ```
 
 | Job | Runs when | Permissions | What it does |
 |---|---|---|---|
-| `verify` | always | `contents`, `checks`, `pull-requests`: read | `scripts/release_guard.sh` (below) |
+| `verify` | always | `contents`, `checks`, `pull-requests`, `actions`: read | `scripts/release_guard.sh` (below) |
 | `build` | after `verify` | `contents: read`, no token in steps | `go test`, local tag (never pushed), GoReleaser with `--skip=publish,announce,changelog`, `scripts/release_check_dist.sh`, artifact for 3 days |
-| `draft` | only with `publish=true`, environment `release` | `contents`, `id-token`, `attestations`: write | checks the artifact again, signs build provenance (`actions/attest-build-provenance`), creates a **draft** release targeting the SHA, downloads it again and checks it |
+| `draft` | only with `publish=true`, environment `release` | `contents`, `id-token`, `attestations`: write; `checks`, `pull-requests`, `actions`: read | **after the approval** runs the guard again and refuses an existing release or draft for the tag, checks the artifact again, signs build provenance (`actions/attest-build-provenance`), creates a **draft** release targeting the SHA, checks the draft's target is the SHA, downloads it again and checks it |
 
 The top-level `permissions` is `{}`; every action is pinned to a full commit SHA; inputs reach
 scripts only through `env` (never `${{ inputs.* }}` inside `run:`); checkouts do not keep the
@@ -32,22 +37,34 @@ token (`persist-credentials: false`).
 - A version that is not `X.Y.Z` (no `v`, no pre-release, no extra characters) or a SHA that is
   not 40 hex characters.
 - Any event other than `workflow_dispatch`, any ref other than `refs/heads/main`, any actor other
-  than the owner (numeric actor id, so a renamed account cannot take over).
+  than the owner (numeric actor id, so a renamed account cannot take over), and a re-run by
+  someone else (`GITHUB_TRIGGERING_ACTOR` must be the actor).
 - A SHA that is not the run commit or not the current head of `main` (main moved: start again).
-- A SHA that is not the merge commit of a merged pull request into `main` (no direct pushes).
-- A required check (`test`, `goreleaser-check`, `install-script (ubuntu-24.04)`,
-  `install-script (macos-latest)`) from GitHub Actions that is missing, failed, still running or
-  ran more than once on that SHA. Check runs from other apps with the same name do not count.
+- A SHA that is not the merge commit of exactly one merged pull request into `main`.
+- **Different files from what CI tested:** the SHA's git tree must equal the PR head's tree, and
+  the previous `main` (first parent of the SHA) must already be in the PR head (`compare`
+  `behind_by == 0`). With the "branch up to date" rule this means the `pull_request` merge ref
+  that CI built had the same tree as the release commit.
+- **CI not proven on that head:** the latest run of `.github/workflows/ci.yml` for that head must
+  be a `pull_request` run, completed and successful. Each required check (`test`,
+  `goreleaser-check`, `install-script (ubuntu-24.04)`, `install-script (macos-latest)`) must be in
+  **that run's check suite**, from the GitHub Actions app, completed and successful. A job with the
+  same name in another workflow, another run or another app does not count.
+- A required check list in `release.yml` that misses a check the `main` ruleset requires (read
+  from `rules/branches/main`), or no required checks at all.
 - An existing tag or release for the version, or a version not higher than the latest `vX.Y.Z`
   tag (numeric order, so `0.10.0` > `0.9.0`).
 - A missing or empty `docs/releases/vX.Y.Z.md` (it becomes the release notes).
 
-`scripts/release_guard_test.sh` covers every case above with a fake `gh` (28 cases, offline).
+`scripts/release_guard_test.sh` covers every case above with a fake `gh` (43 cases, offline).
+Checked read-only against the real API: PR #11 passes (tree equal, parent contained, `ci.yml`
+run and its four checks green); a wrong workflow path, a list shorter than the ruleset and PR #10
+(not up to date, no `goreleaser-check`) are refused.
 
 ## Steps
 
 1. Merge the PR with the notes for the version (`docs/releases/vX.Y.Z.md`) through the normal
-   PR flow. Wait for the required checks on `main`.
+   PR flow (merge or squash; the branch must be up to date with `main`).
 2. Dry run: Actions, `release`, Run workflow on `main` with `version=X.Y.Z`,
    `sha=<head of main>`, `publish=false`. Or:
 
@@ -57,7 +74,8 @@ token (`persist-credentials: false`).
    ```
 
    Check the run and the `release-vX.Y.Z` artifact.
-3. Same inputs with `publish=true`. Approve the `release` environment when asked.
+3. Same inputs with `publish=true`. Approve the `release` environment when asked. The draft job
+   checks everything again after the approval; if `main` moved or the tag appeared, it stops.
 4. Review the draft release (six archives plus `checksums.txt`, notes, target commit) and
    publish it by hand (`gh release edit vX.Y.Z -R vulnfox-ai/cli --draft=false`, or the web UI).
    Publishing creates the tag on the SHA; with immutable releases the tag and the files can no
@@ -77,39 +95,82 @@ token (`persist-credentials: false`).
 
 Today the repository blocks this flow on purpose, and nothing here changes that:
 
-- The **"PR events only"** Actions policy allows only `pull_request`, so `workflow_dispatch` is
-  refused.
-- The **"Freeze tags"** ruleset blocks creating, updating and deleting every tag, so publishing a
-  release (which creates its tag) is refused, with no bypass.
+- The **"PR events only"** workflow execution policy (Settings, Actions, Policies) allows only
+  `pull_request` for `~ALL` workflows, so `workflow_dispatch` is refused.
+- The **"Freeze tags"** ruleset blocks creating, updating and deleting every tag, with no bypass,
+  so publishing a release (which creates its tag) is expected to be refused.
 
-Suggested changes, in this order, each one reversible:
+Suggested changes, in this order. None adds a bypass, none opens `push`, none deletes anything.
 
 1. **Environment `release`** (Settings, Environments): required reviewer the owner, deployment
    branches `main` only. No secrets.
-2. **Immutable releases** (Settings, General, Releases): on. New releases lock their tag and
-   files and get a release attestation. Turn it on **before** the first release of this flow.
-3. **Actions execution policy:** keep "PR events only" for every workflow, and add one policy
-   scoped to `.github/workflows/release.yml` that allows only `workflow_dispatch` and only the
-   owner. Do not widen the existing policy to all workflows.
-4. **Tag ruleset:** keep "Freeze tags" blocking update and deletion of every tag. For creation,
-   either narrow the freeze to exclude `refs/tags/v*.*.*` and add a separate ruleset "Release
-   tags" on `refs/tags/v*.*.*` with "Restrict creations", "Restrict updates" and "Restrict
-   deletions" and the **repository admin role** as the only bypass actor (GitHub Actions cannot
-   be a bypass actor, so a workflow token can never create a release tag), or temporarily add the
-   admin bypass to "Freeze tags" for the release and remove it afterwards.
-5. Keep "Main via tested PR" as it is: the guard relies on it (merge commits of reviewed PRs,
-   required checks).
+2. **Immutable releases** (Settings, General, Releases): on, **before** the first release of this
+   flow. It applies to future releases only: the tag of a published release is locked to its
+   commit, its files cannot change, and the tag name cannot be reused.
+3. **Execution policies, one per workflow file, so no rule depends on how policies combine**
+   (the docs do not define it):
+   - edit "PR events only": keep `include: ~ALL`, add `exclude: .github/workflows/release.yml`;
+   - add "Release by owner": `include: .github/workflows/release.yml`, rules
+     `restrict_action_events: [workflow_dispatch]` and `restrict_actions_actors: [User 4028336]`.
 
-**Rollback of the setup:** remove the release policy (step 3) and the bypass (step 4). The
-workflow is then refused again and tags are frozen as before.
+   Make both changes in Settings, Actions, Policies. Afterwards, check the result read-only; it
+   should look like this:
+
+   ```sh
+   for id in $(gh api repos/vulnfox-ai/cli/actions/policies --jq '.policies[].id'); do
+     gh api "repos/vulnfox-ai/cli/actions/policies/$id" --jq '{name, enforcement, conditions, rules}'
+   done
+   # {"name":"PR events only","enforcement":"active",
+   #  "conditions":{"workflow_path":{"include":["~ALL"],"exclude":[".github/workflows/release.yml"]}},
+   #  "rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["pull_request"]}}]}
+   # {"name":"Release by owner","enforcement":"active",
+   #  "conditions":{"workflow_path":{"include":[".github/workflows/release.yml"],"exclude":[]}},
+   #  "rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["workflow_dispatch"]}},
+   #           {"type":"restrict_actions_actors","parameters":{"allowed_actors":[{"id":4028336,"type":"User"}]}}]}
+   ```
+
+   `push` stays blocked for every workflow, so CI still never runs on `main`; the guard does not
+   need it. `evaluate` mode needs GitHub Enterprise, so it cannot be tried first; `active` is safe
+   here because `publish` defaults to `false` and the guard refuses anything else.
+4. **Tags without any bypass:**
+   - edit "Freeze tags": add `exclude: refs/tags/v*.*.*` (fnmatch, `*` does not cross `/`). Every
+     other tag stays frozen;
+   - add a tag ruleset "Release tags" on `refs/tags/v*.*.*` with "Restrict updates" and
+     "Restrict deletions" only, **no** "Restrict creations" and an empty bypass list.
+
+   Publishing the draft can then create its tag; nobody can move or delete it, and immutable
+   releases lock it too. Trade-off: anyone with write access can create a `vX.Y.Z` tag. Nothing
+   builds or publishes from a tag, the installer follows releases (not tags), and the guard refuses
+   a version whose tag exists, so the worst case is a burned version number: use the next patch.
+   Alternative with "Restrict creations": its only bypass candidates are roles, teams or GitHub
+   Apps (no single user, and GitHub Actions is not listed), so it means a bypass; not recommended.
+5. Keep "Main via tested PR" as it is: the guard relies on it (PRs only, branch up to date,
+   required checks, no force push).
+
+Checked against the official docs on 2026-12-27:
+[workflow execution](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution),
+[policies API](https://docs.github.com/en/rest/actions/policies),
+[rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository),
+[immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases).
+Not stated in the docs: how two policies on the same workflow combine (avoided by the exclude),
+and whether publishing a release is checked against "Restrict creations" (avoided by not using
+it). Not tried live: changing settings is out of scope for this change.
+
+**Rollback of the setup:** remove the `exclude` from both rulesets, delete the "Release tags"
+ruleset and the "Release by owner" policy. Everything is refused and frozen again.
 
 ## Limits and known cases
 
 - **Current head of `main`:** GitHub does not link it to a merged PR, so the guard refuses it
   ("merge commit of a pull request"). The next commit merged through a PR passes. A dry run on
   today's head is therefore an expected negative test.
-- **Squash or rebase merges:** the guard compares the SHA with the PR's `merge_commit_sha`, which
-  is the commit on `main` for merge and squash merges (the last commit for rebase merges).
+- **Merge methods:** merge and squash pass. A rebase merge of several commits is refused (the
+  first parent is not in the PR head); merge it as squash or merge commit.
+- **The evidence is the PR's CI**, so the release builds what CI tested, not a fresh CI run on
+  `main`. The build job runs `go test ./...` again on the exact SHA.
+- **What CI runs comes from the PR itself** (a `pull_request` run uses the PR's workflow files).
+  A PR that weakens `ci.yml` is in the reviewed diff, and the tree check makes the release carry
+  that same `ci.yml`: review workflow changes before merging.
 - **Old releases (`v0.1.0` to `v0.5.0`)** were built by the old tag workflow: no provenance and
   not immutable. Their integrity rests on `checksums.txt` from the same release only.
 - **The draft is visible** to people with write access before publishing; nothing is public until
@@ -143,7 +204,7 @@ git tag -d vX.Y.Z
 - **This change:** revert the PR. The old tag-triggered workflow comes back, still refused by
   "Freeze tags".
 - **A run failed before the draft:** nothing to undo; fix and run again.
-- **A bad draft:** delete it (`gh release delete vX.Y.Z -R vulnfox-ai/cli --yes`); no tag exists
-  yet.
+- **A bad draft:** leave it unpublished (no tag exists) and release the next patch version. The
+  guard refuses a second draft for the same tag. Nothing is deleted.
 - **A bad published release:** with immutable releases it cannot be changed and its tag cannot be
-  reused. Publish a new patch version and mark the bad one in its notes.
+  reused. Publish a new patch version and mark the bad one in its notes; do not delete it.

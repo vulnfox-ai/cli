@@ -1,6 +1,7 @@
 # Manual, reviewed release of the CLI (docs/RELEASING.md). There is no tag trigger: a tag push
 # never builds or publishes anything.
-# - Only the owner, by hand, from main, on the exact commit that CI tested (scripts/release_guard.sh).
+# - Only the owner, by hand, from main, on a PR merge commit whose files CI tested on the PR head
+#   (scripts/release_guard.sh), checked again after the environment approval.
 # - publish=false (default) is a dry run: checks, tests and the six archives, kept as a run
 #   artifact for 3 days. No tag, no release, no attestation.
 # - publish=true also signs build provenance and creates a DRAFT release. The owner reviews it
@@ -32,6 +33,14 @@ concurrency:
 
 env:
   OWNER_ACTOR_ID: "4028336"
+  # CI runs only on pull_request ("PR events only"): the guard checks this workflow's run on the
+  # PR head and that the merge commit has the same files (scripts/release_guard.sh).
+  CI_WORKFLOW: .github/workflows/ci.yml
+  REQUIRED_CHECKS: |-
+    test
+    goreleaser-check
+    install-script (ubuntu-24.04)
+    install-script (macos-latest)
 
 jobs:
   verify:
@@ -40,6 +49,7 @@ jobs:
       contents: read
       checks: read
       pull-requests: read
+      actions: read
     outputs:
       tag: ${{ steps.guard.outputs.tag }}
     steps:
@@ -54,11 +64,6 @@ jobs:
           VERSION: ${{ inputs.version }}
           SHA: ${{ inputs.sha }}
           GITHUB_ACTOR_ID: ${{ github.actor_id }}
-          REQUIRED_CHECKS: |-
-            test
-            goreleaser-check
-            install-script (ubuntu-24.04)
-            install-script (macos-latest)
         run: bash scripts/release_guard.sh
 
   build:
@@ -113,6 +118,9 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+      checks: read
+      pull-requests: read
+      actions: read
     env:
       TAG: ${{ needs.verify.outputs.tag }}
       SHA: ${{ inputs.sha }}
@@ -122,6 +130,19 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+      # The approval may come hours later: main, the PR checks, the tag and the release are
+      # checked again now, before anything is written.
+      - name: Release guard again, after the approval
+        env:
+          VERSION: ${{ inputs.version }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          out="$(bash scripts/release_guard.sh)"
+          test "$out" = "tag=$TAG"
+          # Drafts are only listed with write access, so this job also looks for an old draft.
+          n="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$TAG\")] | length")"
+          test "$n" = 0 || { echo "::error::a release or draft for $TAG already exists"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ needs.verify.outputs.tag }}
@@ -140,6 +161,9 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
             --title "$TAG" --notes-file "docs/releases/$TAG.md" \
             dist/*.tar.gz dist/*.zip dist/checksums.txt
+          target="$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .target_commitish")"
+          test "$target" = "$SHA"
           check="$(mktemp -d)"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$check"
           bash scripts/release_check_dist.sh "$check" "${TAG#v}"
