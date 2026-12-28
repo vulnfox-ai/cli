@@ -1,31 +1,173 @@
-# Publica binarios en GitHub Releases al subir un tag vX.Y.Z.
+# Manual, reviewed release of the CLI (docs/RELEASING.md). There is no tag trigger: a tag push
+# never builds or publishes anything.
+# - Only the owner, by hand, from main, on a PR merge commit whose files CI tested on the PR head
+#   (scripts/release_guard.sh), checked again after the environment approval.
+# - publish=false (default) is a dry run: checks, tests and the six archives, kept as a run
+#   artifact for 3 days. No tag, no release, no attestation.
+# - publish=true also signs build provenance and creates a DRAFT release. The owner reviews it
+#   and publishes it by hand: publishing creates the tag, and immutable releases lock the tag
+#   and the files.
 name: release
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version X.Y.Z (without v)
+        type: string
+        required: true
+      sha:
+        description: Full SHA of the head of main that CI tested
+        type: string
+        required: true
+      publish:
+        description: Create the draft release (false = dry run)
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  OWNER_ACTOR_ID: "4028336"
+  # CI runs only on pull_request ("PR events only"): the guard checks this workflow's run on the
+  # PR head and that the merge commit has the same files (scripts/release_guard.sh).
+  CI_WORKFLOW: .github/workflows/ci.yml
+  REQUIRED_CHECKS: |-
+    test
+    goreleaser-check
+    install-script (ubuntu-24.04)
+    install-script (macos-latest)
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      actions: read
+    outputs:
+      tag: ${{ steps.guard.outputs.tag }}
     steps:
-      # Syft hace pesada la compilación cruzada: el disco del runner no alcanza para las seis
-      # plataformas en paralelo.
-      - name: Liberar disco
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Release guard
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+        run: bash scripts/release_guard.sh
+
+  build:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ inputs.sha }}
+    steps:
+      # Syft makes the cross build heavy: the runner disk is not enough for the six platforms.
+      - name: Free disk
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - run: go test ./...
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+      - name: Local tag (never pushed) so GoReleaser stamps the version
+        run: git tag "$TAG" "$SHA"
+      - name: Build the archives (no publishing)
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"
-          args: release --clean --parallelism 2
+          args: release --clean --parallelism 2 --skip=publish,announce,changelog
+      - name: Check the archives
+        run: bash scripts/release_check_dist.sh dist "${TAG#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ needs.verify.outputs.tag }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  draft:
+    needs: [verify, build]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    # Give this environment the owner as required reviewer for a second confirmation
+    # (docs/RELEASING.md).
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      checks: read
+      pull-requests: read
+      actions: read
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ inputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      # The approval may come hours later: main, the PR checks, the tag and the release are
+      # checked again now, before anything is written.
+      - name: Release guard again, after the approval
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          out="$(bash scripts/release_guard.sh)"
+          test "$out" = "tag=$TAG"
+          # Drafts are only listed with write access, so this job also looks for an old draft.
+          n="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$TAG\")] | length")"
+          test "$n" = 0 || { echo "::error::a release or draft for $TAG already exists"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.verify.outputs.tag }}
+          path: dist
+      - name: Check the archives again
+        run: bash scripts/release_check_dist.sh dist "${TAG#v}"
+      - name: Build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+      - name: Draft release (the owner publishes it)
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
+            --title "$TAG" --notes-file "docs/releases/$TAG.md" \
+            dist/*.tar.gz dist/*.zip dist/checksums.txt
+          target="$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .target_commitish")"
+          test "$target" = "$SHA"
+          check="$(mktemp -d)"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$check"
+          bash scripts/release_check_dist.sh "$check" "${TAG#v}"
+          {
+            echo "Draft release $TAG on $SHA. Review it and publish it by hand."
+            echo "After publishing: bash scripts/release_verify.sh $TAG $SHA"
+          } >>"$GITHUB_STEP_SUMMARY"

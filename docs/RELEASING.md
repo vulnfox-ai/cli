@@ -1,83 +1,225 @@
 # Releasing the CLI
 
-A release is a `vX.Y.Z` tag pushed to `main`. Nothing else triggers it: `.github/workflows/release.yml`
-only runs on `push: tags: ["v*"]` (no `workflow_dispatch`).
+A release is started **by hand, by the owner, from `main`, on a commit whose files CI tested**.
+Tags do not trigger anything: `.github/workflows/release.yml` only has `workflow_dispatch`.
 
-## What the tag does
+CI runs only on `pull_request` (the "PR events only" policy), so commits on `main` have no checks
+of their own. The guard therefore takes its evidence from the CI run on the **head of the merged
+PR** and proves that the release commit has exactly those files (below).
 
-1. `release.yml` checks out the tag, runs `go test ./...` and then GoReleaser v2
-   (`.goreleaser.yaml`).
-2. GoReleaser builds `vulnfox` for linux, darwin and windows on amd64 and arm64, with
-   `-X …/internal/cli.Version=<tag without v>`, and creates the GitHub Release of this repository
-   with six archives (`vulnfox_<version>_<os>_<arch>.tar.gz`, `.zip` on windows) and
-   `checksums.txt`. The release notes are the commit list since the previous tag
-   (`changelog.use: github`).
-3. The new release becomes "Latest". `go install github.com/vulnfox-ai/cli/cmd/vulnfox@latest`
-   resolves to the new tag.
+## Flow
 
-Nothing goes outside GitHub: no package registry, no Homebrew tap, no Docker image, no signing
-key. While the repository is private the release and its files are only visible to people and
-tokens with access to it (the GitHub action downloads them with its `token` input).
+```mermaid
+flowchart LR
+  A[PR merged into main<br/>CI green on its head] --> B[Owner runs release<br/>version, sha, publish=false]
+  B --> C[verify: release_guard.sh]
+  C --> D[build: tests + 6 archives<br/>no token, no publish]
+  D --> E[artifact, 3 days]
+  E --> F[Owner runs again<br/>publish=true]
+  F --> F2[approve environment release]
+  F2 --> G[draft: guard again,<br/>provenance, DRAFT release]
+  G --> H[Owner reviews and publishes<br/>tag created, release immutable]
+  H --> I[release_verify.sh]
+```
+
+| Job | Runs when | Permissions | What it does |
+|---|---|---|---|
+| `verify` | always | `contents`, `checks`, `pull-requests`, `actions`: read | `scripts/release_guard.sh` (below) |
+| `build` | after `verify` | `contents: read`, no token in steps | `go test`, local tag (never pushed), GoReleaser with `--skip=publish,announce,changelog`, `scripts/release_check_dist.sh`, artifact for 3 days |
+| `draft` | only with `publish=true`, environment `release` | `contents`, `id-token`, `attestations`: write; `checks`, `pull-requests`, `actions`: read | **after the approval** runs the guard again and refuses an existing release or draft for the tag, checks the artifact again, signs build provenance (`actions/attest-build-provenance`), creates a **draft** release targeting the SHA, checks the draft's target is the SHA, downloads it again and checks it |
+
+The top-level `permissions` is `{}`; every action is pinned to a full commit SHA; inputs reach
+scripts only through `env` (never `${{ inputs.* }}` inside `run:`); checkouts do not keep the
+token (`persist-credentials: false`).
+
+### What `release_guard.sh` refuses
+
+- A version that is not `X.Y.Z` (no `v`, no pre-release, no extra characters) or a SHA that is
+  not 40 hex characters.
+- Any event other than `workflow_dispatch`, any ref other than `refs/heads/main`, any actor other
+  than the owner (numeric actor id, so a renamed account cannot take over), and a re-run by
+  someone else (`GITHUB_TRIGGERING_ACTOR` must be the actor).
+- A SHA that is not the run commit or not the current head of `main` (main moved: start again).
+- A SHA that is not the merge commit of exactly one merged pull request into `main`.
+- **Different files from what CI tested:** the SHA's git tree must equal the PR head's tree, and
+  the previous `main` (first parent of the SHA) must already be in the PR head (`compare`
+  `behind_by == 0`). With the "branch up to date" rule this means the `pull_request` merge ref
+  that CI built had the same tree as the release commit.
+- **CI not proven on that head:** the latest run of `.github/workflows/ci.yml` for that head must
+  be a `pull_request` run, completed and successful. Each required check (`test`,
+  `goreleaser-check`, `install-script (ubuntu-24.04)`, `install-script (macos-latest)`) must be in
+  **that run's check suite**, from the GitHub Actions app, completed and successful. A job with the
+  same name in another workflow, another run or another app does not count.
+- A required check list in `release.yml` that misses a check the `main` ruleset requires (read
+  from `rules/branches/main`), or no required checks at all.
+- An existing tag or release for the version, or a version not higher than the latest `vX.Y.Z`
+  tag (numeric order, so `0.10.0` > `0.9.0`).
+- A missing or empty `docs/releases/vX.Y.Z.md` (it becomes the release notes).
+
+`scripts/release_guard_test.sh` covers every case above with a fake `gh` (43 cases, offline).
+Checked read-only against the real API: PR #11 passes (tree equal, parent contained, `ci.yml`
+run and its four checks green); a wrong workflow path, a list shorter than the ruleset and PR #10
+(not up to date, no `goreleaser-check`) are refused.
+
+## Steps
+
+1. Merge the PR with the notes for the version (`docs/releases/vX.Y.Z.md`) through the normal
+   PR flow (merge or squash; the branch must be up to date with `main`).
+2. Dry run: Actions, `release`, Run workflow on `main` with `version=X.Y.Z`,
+   `sha=<head of main>`, `publish=false`. Or:
+
+   ```sh
+   gh workflow run release.yml -R vulnfox-ai/cli --ref main \
+     -f version=X.Y.Z -f sha="$(gh api repos/vulnfox-ai/cli/commits/main --jq .sha)" -f publish=false
+   ```
+
+   Check the run and the `release-vX.Y.Z` artifact.
+3. Same inputs with `publish=true`. Approve the `release` environment when asked. The draft job
+   checks everything again after the approval; if `main` moved or the tag appeared, it stops.
+4. Review the draft release (six archives plus `checksums.txt`, notes, target commit) and
+   publish it by hand (`gh release edit vX.Y.Z -R vulnfox-ai/cli --draft=false`, or the web UI).
+   **Pending:** while "Freeze tags" covers every tag, publishing is expected to be refused (step 4
+   of the setup). Once a proven route exists, publishing creates the tag on the SHA, and immutable
+   releases lock the tag and the files.
+5. Verify as anyone would (needs gh 2.67 or newer for `gh attestation`):
+
+   ```sh
+   bash scripts/release_verify.sh vX.Y.Z <sha>
+   ```
+
+   It checks the tag points to the SHA, the release is published and immutable, the files match
+   `checksums.txt`, and each file has provenance signed by this repository's `release.yml` from
+   `refs/heads/main` at that SHA on a GitHub-hosted runner.
+6. Then the action PR that moves its `version` default.
+
+## Turning it on safely (owner, not done by this change)
+
+Today the repository blocks this flow on purpose, and nothing here changes that:
+
+- The **"PR events only"** workflow execution policy (Settings, Actions, Policies) allows only
+  `pull_request` for `~ALL` workflows, so `workflow_dispatch` is refused.
+- The **"Freeze tags"** ruleset blocks creating, updating and deleting every tag, with no bypass,
+  so publishing a release (which creates its tag) is expected to be refused.
+
+Suggested changes, in this order. None adds a bypass, opens `push`, opens tag creation or deletes
+anything.
+
+1. **Environment `release`** (Settings, Environments): required reviewer the owner, deployment
+   branches `main` only. No secrets.
+2. **Immutable releases** (Settings, General, Releases): on, **before** the first release of this
+   flow. It applies to future releases only: the tag of a published release is locked to its
+   commit, its files cannot change, and the tag name cannot be reused.
+3. **Execution policies, one per workflow file, so no rule depends on how policies combine**
+   (the docs do not define it):
+   - edit "PR events only": keep `include: ~ALL`, add `exclude: .github/workflows/release.yml`;
+   - add "Release by owner": `include: .github/workflows/release.yml`, rules
+     `restrict_action_events: [workflow_dispatch]` and `restrict_actions_actors: [User 4028336]`.
+
+   Make both changes in Settings, Actions, Policies. Afterwards, check the result read-only; it
+   should look like this:
+
+   ```sh
+   for id in $(gh api repos/vulnfox-ai/cli/actions/policies --jq '.policies[].id'); do
+     gh api "repos/vulnfox-ai/cli/actions/policies/$id" --jq '{name, enforcement, conditions, rules}'
+   done
+   # {"name":"PR events only","enforcement":"active",
+   #  "conditions":{"workflow_path":{"include":["~ALL"],"exclude":[".github/workflows/release.yml"]}},
+   #  "rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["pull_request"]}}]}
+   # {"name":"Release by owner","enforcement":"active",
+   #  "conditions":{"workflow_path":{"include":[".github/workflows/release.yml"],"exclude":[]}},
+   #  "rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["workflow_dispatch"]}},
+   #           {"type":"restrict_actions_actors","parameters":{"allowed_actors":[{"id":4028336,"type":"User"}]}}]}
+   ```
+
+   `push` stays blocked for every workflow, so CI still never runs on `main`; the guard does not
+   need it. `evaluate` mode needs GitHub Enterprise, so it cannot be tried first; `active` is safe
+   here because `publish` defaults to `false` and the guard refuses anything else.
+4. **Tags: "Freeze tags" stays as it is. Publishing is pending, not part of this setup.** With
+   steps 1 to 3 the flow can do dry runs and create drafts (a draft does not create its tag).
+   Publishing a draft creates the tag, and "Freeze tags" is expected to refuse it. Do not open tag
+   creation to everyone with write access: a tag created by someone else before publishing (the
+   guard runs before the draft, publishing comes later) would be accepted by users who pin it, and
+   the goal is that no arbitrary tag can exist.
+
+   **Preconditions before turning on any tag route** (all of them; none is met by this change):
+   - creating `refs/tags/v*.*.*` is restricted to **one authorized publishing identity** (for
+     example a team with only the owner, or a dedicated GitHub App), as the only bypass of a
+     ruleset that restricts **creation** of that pattern alone. No role bypass (admin, maintain,
+     write), no bypass on any other rule;
+   - updating and deleting `refs/tags/v*.*.*` stay blocked by a **separate** ruleset with no
+     bypass, and immutable releases are on;
+   - every other tag stays frozen by "Freeze tags", which excludes only `refs/tags/v*.*.*`;
+   - right before publishing, the owner checks that the draft targets the guarded SHA and that no
+     `vX.Y.Z` tag exists (`gh api repos/vulnfox-ai/cli/git/matching-refs/tags/v`), then runs
+     `scripts/release_verify.sh` after publishing;
+   - the route is **proven** first in a test repository with the same rulesets: publishing a draft
+     as the authorized identity creates the tag, and creating the tag as any other write user
+     (push, API, release UI) is refused. The docs do not say whether publishing a release is
+     checked against "Restrict creations", so this cannot be assumed.
+
+   Until that proof exists there is no tested route: keep "Freeze tags", leave publishing pending,
+   and make no promise about tags. This change gives no guarantee about who can create a tag.
+5. Keep "Main via tested PR" as it is: the guard relies on it (PRs only, branch up to date,
+   required checks, no force push).
+
+Checked against the official docs on 2026-12-27:
+[workflow execution](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution),
+[policies API](https://docs.github.com/en/rest/actions/policies),
+[rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository),
+[immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases).
+Not stated in the docs: how two policies on the same workflow combine (avoided by the exclude),
+and whether publishing a release is checked against "Restrict creations" (why step 4 needs a
+proof first). Not tried live: changing settings is out of scope for this change.
+
+**Rollback of the setup:** remove the `exclude` from "PR events only" and delete the "Release by
+owner" policy. "Freeze tags" was never changed.
+
+## Limits and known cases
+
+- **Current head of `main`:** GitHub does not link it to a merged PR, so the guard refuses it
+  ("merge commit of a pull request"). The next commit merged through a PR passes. A dry run on
+  today's head is therefore an expected negative test.
+- **Merge methods:** merge and squash pass. A rebase merge of several commits is refused (the
+  first parent is not in the PR head); merge it as squash or merge commit.
+- **The evidence is the PR's CI**, so the release builds what CI tested, not a fresh CI run on
+  `main`. The build job runs `go test ./...` again on the exact SHA.
+- **What CI runs comes from the PR itself** (a `pull_request` run uses the PR's workflow files).
+  A PR that weakens `ci.yml` is in the reviewed diff, and the tree check makes the release carry
+  that same `ci.yml`: review workflow changes before merging.
+- **Old releases (`v0.1.0` to `v0.5.0`)** were built by the old tag workflow: no provenance and
+  not immutable. Their integrity rests on `checksums.txt` from the same release only.
+- **The draft is visible** to people with write access before publishing; nothing is public until
+  the owner publishes.
 
 ## How people install it
 
 - **`install.sh`** (Linux and macOS): `curl -fsSL
-  https://raw.githubusercontent.com/vulnfox-ai/cli/main/install.sh | sh`. It follows the
-  `/releases/latest` redirect to find the version, downloads
-  `vulnfox_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from that release, checks the
-  SHA-256 and copies the binary. It only works once the repository is public (raw files and
-  release downloads of a private repository need a token). **Its contract with GoReleaser:** the
-  archive names, `tar.gz` on linux and darwin, the binary `vulnfox` at the root of the archive and
-  `checksums.txt` in `sha256sum` format. Changing `archives` or `checksum` in `.goreleaser.yaml`
-  breaks it: run `sh scripts/install_test.sh dist` after a snapshot (below).
+  https://raw.githubusercontent.com/vulnfox-ai/cli/main/install.sh | sh`. It follows
+  `/releases/latest`, downloads `vulnfox_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from
+  that release, checks the SHA-256 and copies the binary. Its contract with GoReleaser: the
+  archive names, `tar.gz` on linux and darwin, the binary at the root of the archive and
+  `checksums.txt` in `sha256sum` format. `scripts/release_check_dist.sh` enforces the names.
+- **Stronger check:** `gh attestation verify <file> --repo vulnfox-ai/cli` (releases from this
+  flow only).
 - **Windows:** the `.zip` of the release, by hand.
-- **`go install …@latest`:** needs a public repository too (or `GOPRIVATE` and access).
-- **Homebrew:** not set up. It needs a tap repository (`vulnfox-ai/homebrew-tap`) and a token
-  that can push to it, plus a `brews:` (or `homebrew_casks:`) section in `.goreleaser.yaml`;
-  creating that repository is the owner's call.
 
-## Dry run (no tag, nothing published)
+## Local dry run (nothing leaves the machine)
 
 ```sh
 goreleaser check
-goreleaser release --snapshot --clean --parallelism 2   # builds the six archives in dist/
-sh scripts/install_test.sh dist                         # install.sh against the real archive
+git tag vX.Y.Z HEAD        # local only, do not push
+goreleaser release --clean --parallelism 2 --skip=publish,announce,changelog
+bash scripts/release_check_dist.sh dist X.Y.Z
+sh scripts/install_test.sh dist
+git tag -d vX.Y.Z
 ```
-
-`--snapshot` never publishes: no tag, no GitHub release, version `X.Y.Z-SNAPSHOT-<commit>`.
-CI runs `goreleaser check` and `scripts/install_test.sh` (with a fake binary, Linux and macOS)
-on every pull request.
-
-## Steps
-
-1. `main` green in CI, and the notes for the version in `docs/releases/vX.Y.Z.md`.
-2. Tag and push (owner's OK first):
-
-   ```sh
-   git fetch origin && git checkout main && git pull --ff-only
-   git tag -a vX.Y.Z -m "vX.Y.Z" <commit>   # the commit of main that CI tested
-   git push origin vX.Y.Z
-   ```
-
-3. Wait for the `release` workflow (about 15 min with the six platforms) and check the release
-   has six archives plus `checksums.txt`.
-4. Put the hand-written notes on top of the generated commit list:
-
-   ```sh
-   gh release view vX.Y.Z --repo vulnfox-ai/cli --json body --jq .body > /tmp/generated.md
-   cat docs/releases/vX.Y.Z.md /tmp/generated.md > /tmp/notes.md
-   gh release edit vX.Y.Z --repo vulnfox-ai/cli --notes-file /tmp/notes.md
-   ```
-
-5. Then merge the action PR that moves its `version` default.
 
 ## Rolling back
 
-- **The workflow failed before the release existed:** delete the tag
-  (`git push origin :refs/tags/vX.Y.Z` and `git tag -d vX.Y.Z`), fix, and tag again.
-- **A bad release:** `gh release delete vX.Y.Z --repo vulnfox-ai/cli --cleanup-tag --yes` removes
-  the release, its files and the tag; "Latest" goes back to the previous release. Anyone who
-  already downloaded it keeps their copy. Prefer a new patch version over reusing a deleted
-  tag.
-- **The action:** do not merge its `version` bump until the release is checked. If it was merged,
-  revert that PR; users who pin `version` are not affected.
+- **This change:** revert the PR. The old tag-triggered workflow comes back, still refused by
+  "Freeze tags".
+- **A run failed before the draft:** nothing to undo; fix and run again.
+- **A bad draft:** leave it unpublished (no tag exists) and release the next patch version. The
+  guard refuses a second draft for the same tag. Nothing is deleted.
+- **A bad published release:** with immutable releases it cannot be changed and its tag cannot be
+  reused. Publish a new patch version and mark the bad one in its notes; do not delete it.
