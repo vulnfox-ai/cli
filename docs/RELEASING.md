@@ -176,9 +176,14 @@ owner" policy. "Freeze tags" was never changed.
 
 ## Limits and known cases
 
-- **Current head of `main`:** GitHub does not link it to a merged PR, so the guard refuses it
-  ("merge commit of a pull request"). The next commit merged through a PR passes. A dry run on
-  today's head is therefore an expected negative test.
+- **Stacked PRs do not give a releasable commit.** Only the merge of a PR with base `main`, up to
+  date with `main`, passes. Example: `8ae12be` (head of `main` after #14 and #15) is the merge of
+  #15, whose base was `sec/manual-release`, and #15's head lacks the merge of #14 (`behind_by` 1),
+  so the guard refuses it. Checked read-only: everything else passed on it (same tree as the
+  tested head, `ci.yml` and its four checks green, ruleset list complete, `v0.5.1` free and higher
+  than `v0.5.0`). Before merging the upper PR of a stack, change its base to `main` and update the
+  branch, so its CI runs again against `main`; or release from a later PR such as the notes PR
+  (Steps, 1).
 - **Merge methods:** merge and squash pass. A rebase merge of several commits is refused (the
   first parent is not in the PR head); merge it as squash or merge commit.
 - **The evidence is the PR's CI**, so the release builds what CI tested, not a fresh CI run on
