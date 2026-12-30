@@ -1,0 +1,33 @@
+{
+  "_doc": "CLI espejo: cada encabezado `$ vulnfox ...` del sitio y de los emails, el comando de la CLI (vulnfox-ai/cli) que hace lo mismo y la ruta /v1 que lee. Lo verifican tests/test_cli_espejo.py (que todo encabezado esté acá) y la CLI (que cada `cli` sea un comando válido que pide `route`). Ver docs/CLI-ESPEJO.md. {id} y {window} son el valor de la página.",
+  "headers": [
+    {"header": "$ vulnfox briefing --today", "where": "/{lang}/ (vista día)", "cli": ["briefing", "--today"], "route": "/latest", "kind": "same-data"},
+    {"header": "$ vulnfox briefing --week", "where": "/{lang}/week/", "cli": ["briefing", "--week"], "route": "/latest", "kind": "same-data"},
+    {"header": "$ vulnfox status", "where": "/{lang}/ (lateral: de un vistazo)", "cli": ["status"], "route": "/latest", "kind": "same-data"},
+    {"header": "$ vulnfox cve --list --urgent", "where": "/{lang}/ (lateral: parchear primero)", "cli": ["cve", "--list", "--urgent"], "route": "/latest", "kind": "same-data"},
+    {"header": "$ vulnfox cve --list --new --severity critical,high", "where": "clave cmd.recent (sin uso en plantillas)", "cli": ["cve", "--list", "--new", "--severity", "critical,high"], "route": "/latest", "kind": "same-data"},
+    {"header": "$ vulnfox social --list --hot", "where": "/{lang}/ (lateral: tendencias)", "cli": ["social", "--list", "--hot"], "route": "/trending", "kind": "same-data"},
+    {"header": "$ vulnfox social --list --hot --window {window}", "where": "/{lang}/trending/", "cli": ["social", "--list", "--hot", "--window", "24h"], "route": "/trending", "kind": "same-data"},
+    {"header": "$ vulnfox news --list", "where": "/{lang}/news/", "cli": ["news", "--list"], "route": "/news", "kind": "same-data"},
+    {"header": "$ vulnfox news --list --with-cves", "where": "/{lang}/news/cves/", "cli": ["news", "--list", "--with-cves"], "route": "/news", "kind": "same-data"},
+    {"header": "$ vulnfox news --list --today", "where": "clave cmd.news (sin uso en plantillas)", "cli": ["news", "--list", "--today"], "route": "/news", "kind": "same-data"},
+    {"header": "$ vulnfox incident --list --hot", "where": "/{lang}/incidents/", "cli": ["incident", "--list", "--hot"], "route": "/incidents", "kind": "same-data"},
+    {"header": "$ vulnfox incident {id}", "where": "/{lang}/incident/{id}/ y su imagen OG", "cli": ["incident", "20261210-aaaaaa"], "route": "/incidents", "kind": "same-data"},
+    {"header": "$ vulnfox cve {id}", "where": "/{lang}/cve/{id}/ y su imagen OG", "cli": ["cve", "CVE-2021-44228"], "route": "/cve/CVE-2021-44228", "kind": "same-data"},
+    {"header": "$ vulnfox cve --list", "where": "/{lang}/cves/ (el JS agrega los filtros como flags; sin filtros, --sort score)", "cli": ["cve", "--list", "--sort", "score"], "route": "/cves", "kind": "same-data"},
+    {"header": "$ vulnfox cve --list --kev", "where": "/{lang}/kev/ (el JS agrega los filtros como flags)", "cli": ["cve", "--list", "--kev"], "route": "/cves", "kind": "same-data"},
+    {"header": "$ vulnfox search", "where": "/{lang}/search/ (el JS agrega la búsqueda entre comillas)", "cli": ["search", "log4j"], "route": "/search", "kind": "same-data"},
+    {"header": "$ vulnfox incident --search", "where": "/{lang}/search/ (grupo incidentes)", "cli": ["incident", "--search", "log4j"], "route": "/incidents", "kind": "same-data", "note": "La CLI filtra /incidents por palabras; el sitio usa /search. Mismo tipo de resultado, no siempre las mismas filas."},
+    {"header": "$ vulnfox cve --search", "where": "/{lang}/search/ (grupo CVE)", "cli": ["cve", "--search", "log4j"], "route": "/search", "kind": "same-data"},
+    {"header": "$ vulnfox advisory --search", "where": "/{lang}/search/ (grupo boletines)", "cli": ["advisory", "--search", "log4j"], "route": "/search", "kind": "same-data"},
+    {"header": "$ vulnfox news --search", "where": "/{lang}/search/ (grupo noticias)", "cli": ["news", "--search", "log4j"], "route": "/search", "kind": "same-data"},
+    {"header": "$ vulnfox advisory --list", "where": "/{lang}/advisories/", "cli": ["advisory", "--list"], "route": "/advisories", "kind": "same-data"},
+    {"header": "$ vulnfox briefing --subscribe", "where": "/{lang}/briefing/ y el email del briefing", "cli": ["briefing", "--subscribe"], "route": null, "kind": "link", "note": "Imprime la URL de suscripción; suscribirse es en el sitio."},
+    {"header": "$ vulnfox legal --privacy", "where": "/{lang}/privacy/", "cli": ["legal", "--privacy"], "route": null, "kind": "link"},
+    {"header": "$ vulnfox legal --terms", "where": "/{lang}/terms/", "cli": ["legal", "--terms"], "route": null, "kind": "link"},
+    {"header": "$ vulnfox --help", "where": "/{lang}/developers/", "cli": ["--help"], "route": null, "kind": "local"},
+    {"header": "$ vulnfox auth login", "where": "/{lang}/app/ y el email de invitación", "cli": ["auth", "login"], "route": null, "kind": "local"},
+    {"header": "$ vulnfox watch", "where": "email de alertas", "cli": ["watch"], "route": "/watch", "kind": "account"},
+    {"header": "$ vulnfox open . → error 404: not found", "where": "404.html", "cli": null, "route": null, "kind": "decorative", "note": "Simula un comando que falla; no es un comando de la CLI a propósito."}
+  ]
+}
