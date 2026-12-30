@@ -16,3 +16,12 @@ tested on what users have, not only on hand-written samples. Each one has a `.go
 
 Checked by hand: the pom results match an independent XML read (direct dependencies with a
 literal or own-property version; the rest unresolved).
+
+## Python
+
+| Path | Source |
+|---|---|
+| `python/flask/uv.lock` | pallets/flask@49943b5a94413a530761350f04e896f76e8d620e `uv.lock` (78 registry packages plus flask itself, editable) |
+| `python/pipenv/Pipfile.lock` | pypa/pipenv@dae175a6dbdfa87457b4f1c9b58f01e2fee6bff0 `Pipfile.lock` |
+| `python/uv-app/` | generated with `uv lock` from the `pyproject.toml` next to it: ranges, extras (`requests[socks]`), a dotted name (`zope.interface`), an editable path member and a git dependency. `uv-export.txt` is `uv export --all-groups --no-hashes` of the same project: `TestRealUvMatchesUvExport` checks the parser against it |
+| `python/pipenv-app/` | generated with `pipenv lock` from the `Pipfile` next to it (same kinds of dependencies) |

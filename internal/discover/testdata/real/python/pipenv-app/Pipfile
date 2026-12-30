@@ -1,0 +1,15 @@
+[[source]]
+url = "https://pypi.org/simple"
+verify_ssl = true
+name = "pypi"
+
+[packages]
+django = ">=4.2,<4.3"
+requests = {version = "==2.31.0", extras = ["socks"]}
+typing_extensions = "*"
+local-lib = {path = "./libs/local-lib", editable = true}
+attrs = {git = "https://github.com/python-attrs/attrs.git", ref = "23.1.0"}
+"zope.interface" = "==6.0"
+
+[dev-packages]
+pytest = "==7.4.0"
