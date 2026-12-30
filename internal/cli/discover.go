@@ -207,7 +207,7 @@ func (a *app) manifestJob(name, format string, mode discover.Mode) (*scanJob, st
 		}
 		return nil, "no_deps", nil
 	}
-	job.bodies = chunks(purls)
+	job.bodies = chunks(purls, a.batch())
 	return job, "", nil
 }
 

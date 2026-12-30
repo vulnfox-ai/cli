@@ -81,6 +81,7 @@ type app struct {
 	cfgDir  string
 	cfg     config.Config
 	catalog catalogFunc
+	cl      *api.Client // one per run, so the summary sees every request without login
 }
 
 // NewRoot builds the command tree.
@@ -90,14 +91,20 @@ func NewRoot(env Env) *cobra.Command {
 		a.catalog = image.Catalog
 	}
 	root := &cobra.Command{
-		Use:           "vulnfox",
-		Short:         "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans",
-		Long:          "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans.\n\nCommands that read VulnFox data need an API key: create it at https://vulnfox.ai/app/ and run `vulnfox auth login` (or export VULNFOX_KEY).",
+		Use:   "vulnfox",
+		Short: "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans",
+		Long: "VulnFox from the terminal: CVE, KEV, advisories, your watchlist and stack scans.\n\n" +
+			"Without an API key, search, cve, kev, incident, advisories and scan use the access without login: a small\n" +
+			"daily allowance per IP, short pages and a trimmed CVE record. Everything else, and your account's full\n" +
+			"quota, needs a key: create it at https://vulnfox.ai/app/ and run `vulnfox auth login` (or export VULNFOX_KEY).",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       Version,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			return a.init()
+		},
+		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
+			a.anonSummary()
 		},
 	}
 	root.AddCommand(a.statusCmd(), a.legalCmd()) // on its own line so it does not conflict with other new commands
@@ -170,8 +177,55 @@ func (a *app) site() string {
 }
 
 func (a *app) client() *api.Client {
-	k, _ := a.key()
-	return api.New(a.base(), k, Version)
+	if a.cl == nil {
+		k, _ := a.key()
+		a.cl = api.New(a.base(), k, Version)
+		a.cl.Lang = ui.AcceptLanguage(a.langArg, a.env.Getenv)
+	}
+	return a.cl
+}
+
+// anonSummary says on stderr (stdout stays clean for --json and pipes) that the run had no
+// account, how much of the allowance is left (x-ratelimit-*) and how to get the full quota.
+func (a *app) anonSummary() {
+	if a.cl == nil || !a.cl.Anonymous() {
+		return
+	}
+	l := a.lang
+	parts := []string{ui.T(l, "anon.mode")}
+	q := a.cl.Quotas()
+	for _, kind := range []string{"scan", "query"} {
+		if v, ok := q[kind]; ok {
+			parts = append(parts, fmt.Sprintf(ui.T(l, "anon.left"), v.Remaining, v.Limit, ui.T(l, "anon."+kind)))
+		}
+	}
+	if a.cl.Cut() {
+		parts = append(parts, ui.T(l, "anon.cut"))
+	}
+	parts = append(parts, ui.T(l, "anon.login"))
+	fmt.Fprintln(a.env.Stderr, a.painter().Dim(strings.Join(parts, " ")))
+}
+
+// loginError is a 429 without login: it prints the server's message and keeps the API error.
+type loginError struct {
+	e   *api.Error
+	msg string
+}
+
+func (l *loginError) Error() string { return l.msg }
+func (l *loginError) Unwrap() error { return l.e }
+
+// loginText is the server's message for a spent allowance without login, as is (only cleaned
+// for the terminal); if it is missing or does not point to `vulnfox auth login`, the CLI adds it.
+func (a *app) loginText(e *api.Error) string {
+	msg := ui.Clean(e.Message)
+	if msg == "" {
+		return ui.T(a.lang, "anon.limited")
+	}
+	if !strings.Contains(msg, "vulnfox auth login") {
+		msg += " " + ui.T(a.lang, "anon.login")
+	}
+	return msg
 }
 
 // keyed returns a client that has a key, or a friendly error.
@@ -213,6 +267,13 @@ func (a *app) explain(err error) error {
 	if !errors.As(err, &e) {
 		return err
 	}
+	if e.LoginRequired() {
+		return &ExitError{2, &loginError{e, a.loginText(e)}}
+	}
+	// A server without access without login answers 401 to /v1/anon reads and 404 to the scan.
+	if e.Anon && e.Status == 404 && e.Path == "/scan" {
+		return fmt.Errorf("%w: %s", e, fmt.Sprintf(ui.T(a.lang, "no_key"), a.site()))
+	}
 	switch e.Status {
 	case 401:
 		return fmt.Errorf("%w: %s", e, fmt.Sprintf(ui.T(a.lang, "no_key"), a.site()))
@@ -228,6 +289,9 @@ var now = time.Now
 // rateText explains a 429: which quota ran out, its size and when to try again (from
 // Retry-After). The CLI never retries by itself: a spent scan quota stays spent until 00:00 UTC.
 func (a *app) rateText(e *api.Error) string {
+	if e.LoginRequired() {
+		return a.loginText(e)
+	}
 	if e.ScanQuota() {
 		msg := ui.T(a.lang, "scanq_nolim")
 		if e.Limit > 0 {

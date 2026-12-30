@@ -59,7 +59,7 @@ func TestWalkStopsAndReadsOldUnpagedAnswers(t *testing.T) {
 	}))
 	defer srv.Close()
 	n := 0
-	err := New(srv.URL, "", "t").Walk(context.Background(), "/kev", nil, 10, func(rows []map[string]any) bool {
+	err := New(srv.URL, "k", "t").Walk(context.Background(), "/kev", nil, 10, func(rows []map[string]any) bool {
 		n += len(rows)
 		return true
 	})
@@ -74,7 +74,7 @@ func TestWalkReportsTruncation(t *testing.T) {
 	}))
 	defer srv.Close()
 	n := 0
-	err := New(srv.URL, "", "t").Walk(context.Background(), "/kev", nil, 3, func(rows []map[string]any) bool {
+	err := New(srv.URL, "k", "t").Walk(context.Background(), "/kev", nil, 3, func(rows []map[string]any) bool {
 		n += len(rows)
 		return true
 	})

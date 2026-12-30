@@ -56,3 +56,24 @@ func TestTable(t *testing.T) {
 		t.Errorf("color or padding wrong: %q", b.String())
 	}
 }
+
+func TestAcceptLanguage(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	for _, c := range []struct {
+		flag string
+		env  map[string]string
+		want string
+	}{
+		{"", map[string]string{"LANG": "es_AR.UTF-8"}, "es-AR, es;q=0.9"},
+		{"en", map[string]string{"LANG": "es_AR.UTF-8"}, "en"},
+		{"", map[string]string{"LC_ALL": "C", "LANG": "es_ES@euro"}, "es-ES, es;q=0.9"},
+		{"", map[string]string{"VULNFOX_LANG": "es"}, "es"},
+		{"", map[string]string{"LANG": "C.UTF-8"}, ""},
+		{"", map[string]string{"LANG": "garbage value\r\nX: y"}, ""},
+		{"", nil, ""},
+	} {
+		if got := AcceptLanguage(c.flag, env(c.env)); got != c.want {
+			t.Errorf("AcceptLanguage(%q, %v) = %q, want %q", c.flag, c.env, got, c.want)
+		}
+	}
+}
