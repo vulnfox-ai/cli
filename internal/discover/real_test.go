@@ -2,6 +2,7 @@ package discover
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"io/fs"
 	"os"
@@ -105,31 +106,60 @@ func TestRealGolden(t *testing.T) {
 	}
 }
 
-// A truncated or garbled copy of a real file fails with ErrMalformed or parses to a subset: it
-// never invents packages that are not in the original.
+// A copy of a real file cut in the middle of a line, or with binary junk at the top, fails with
+// ErrMalformed: it is never half read. (A cut that falls exactly between two entries of a
+// line-based lockfile is still a valid, smaller lockfile and cannot be told apart.)
 func TestRealCorrupted(t *testing.T) {
 	for rel, format := range realInputs(t) {
 		if format == LegacyGradleLocks {
 			continue
 		}
 		t.Run(rel, func(t *testing.T) {
-			full, _, _ := parseReal(t, rel, format)
 			data, _ := os.ReadFile(filepath.Join(realDir, filepath.FromSlash(rel)))
-			for _, bad := range [][]byte{
-				data[:len(data)/2],                           // cut in the middle of a line
-				append([]byte("\x00\x01garbage\n"), data...), // binary junk at the top
+			for name, bad := range map[string][]byte{
+				"cut":     data[:len(data)/2],
+				"garbage": append([]byte("\x00\x01garbage\n"), data...),
 			} {
-				purls, _, err := Parse(format, bad)
-				if err != nil {
-					continue
-				}
-				for _, p := range purls {
-					if !slices.Contains(full, p) {
-						t.Errorf("corrupted copy invented %s", p)
-					}
+				if purls, _, err := Parse(format, bad); !errors.Is(err, ErrMalformed) {
+					t.Errorf("%s: err=%v with %d package URLs, want ErrMalformed", name, err, len(purls))
 				}
 			}
 		})
+	}
+}
+
+// The node/mono-* fixtures are one workspace project (two packages, an npm: alias, a registry
+// tarball URL, ranges, dev and transitive dependencies) locked by each supported yarn and pnpm
+// version. They must all give the same packages; the one exception is a version yarn 4 took
+// from its metadata cache a day earlier than the others resolved.
+func TestRealNodeToolsAgree(t *testing.T) {
+	sets := map[string][]string{}
+	for rel, format := range realInputs(t) {
+		if strings.HasPrefix(rel, "node/mono-") {
+			purls, _, err := parseReal(t, rel, format)
+			if err != nil {
+				t.Fatalf("%s: %v", rel, err)
+			}
+			sets[path.Dir(rel)] = purls
+		}
+	}
+	known := map[string][2]string{ // dir -> {yarn 1 package URL, what this tool locked instead}
+		"node/mono-yarn4": {"pkg:npm/electron-to-chromium@1.5.516", "pkg:npm/electron-to-chromium@1.5.515"},
+	}
+	ref := sets["node/mono-yarn1"]
+	if len(sets) != 7 || len(ref) == 0 {
+		t.Fatalf("want 7 lockfiles of the same project, got %d", len(sets))
+	}
+	for dir, got := range sets {
+		want := ref
+		if k, ok := known[dir]; ok {
+			want = slices.Clone(ref)
+			want[slices.Index(want, k[0])] = k[1]
+			slices.Sort(want)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s differs from yarn 1:\n got %v\nwant %v", dir, got, want)
+		}
 	}
 }
 

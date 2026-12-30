@@ -1,0 +1,8 @@
+{
+  "name": "@corpus/ui",
+  "version": "0.0.1",
+  "dependencies": {
+    "@corpus/core": "workspace:*",
+    "lodash": "4.17.21"
+  }
+}

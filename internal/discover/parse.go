@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"go.yaml.in/yaml/v3"
 )
 
 // Notes say how complete a parse is. Anything above zero makes the file "partial".
@@ -218,6 +219,9 @@ func yarnName(spec string) (string, bool) {
 	}
 	i += min(1, len(spec))
 	name, rest := spec[:i], spec[i+1:]
+	if registryTarball(name, rest) {
+		return name, true
+	}
 	for _, local := range []string{"workspace:", "link:", "portal:", "file:", "exec:", "git", "http:", "https:", "github:"} {
 		if strings.HasPrefix(rest, local) || strings.Contains(rest, "#") {
 			return name, false
@@ -231,8 +235,44 @@ func yarnName(spec string) (string, bool) {
 	return name, true
 }
 
+// registryTarball reports whether a yarn spec points at the npm registry's own tarball of the
+// same package ("left-pad@https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"). That is
+// the registry package (pnpm locks it as left-pad@1.3.0); any other URL is not checked.
+func registryTarball(name, rest string) bool {
+	u, err := url.Parse(rest)
+	if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Host != "registry.npmjs.org" && u.Host != "registry.yarnpkg.com" {
+		return false
+	}
+	pkg, file, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/-/")
+	if !ok || pkg != name || strings.Contains(file, "/") {
+		return false
+	}
+	base := name[strings.LastIndex(name, "/")+1:]
+	ver, ok := strings.CutSuffix(strings.TrimPrefix(file, base+"-"), ".tgz")
+	return ok && strings.HasPrefix(file, base+"-") && plainVersion.MatchString(ver)
+}
+
+// yamlMapping reports whether data is one well-formed YAML mapping. Berry yarn.lock and
+// pnpm-lock.yaml are YAML: the line readers below are fast but lenient, so a garbled file is
+// refused here instead of being half read.
+func yamlMapping(data []byte) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return false
+	}
+	return len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode
+}
+
+var berryMetadata = regexp.MustCompile(`(?m)^"?__metadata"?:`)
+
 func parseYarn(data []byte) ([]string, Notes, error) {
 	var n Notes
+	if berryMetadata.Match(data) && !yamlMapping(data) {
+		return nil, n, ErrMalformed
+	}
 	var out []string
 	name, registry, inEntry, sawEntry := "", false, false, false
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -242,11 +282,19 @@ func parseYarn(data []byte) ([]string, Notes, error) {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		// Every entry has a version and every quote is closed: a file cut in the middle of
+		// an entry or a line is refused, not read up to the cut.
+		if strings.Count(line, `"`)%2 == 1 {
+			return nil, n, ErrMalformed
+		}
+		if f := strings.TrimSpace(line); line[0] == ' ' && !strings.Contains(f, " ") && !strings.HasSuffix(f, ":") {
+			return nil, n, ErrMalformed // a field is "key value", "key: value" or "key:"
+		}
 		if !strings.HasPrefix(line, " ") {
-			inEntry = strings.HasSuffix(line, ":")
-			if !inEntry {
+			if inEntry || !strings.HasSuffix(line, ":") {
 				return nil, n, ErrMalformed
 			}
+			inEntry = true
 			head := strings.TrimSuffix(line, ":")
 			if strings.Trim(head, `"`) == "__metadata" {
 				inEntry = false
@@ -285,6 +333,9 @@ func parseYarn(data []byte) ([]string, Notes, error) {
 	if err := sc.Err(); err != nil {
 		return nil, n, err
 	}
+	if inEntry {
+		return nil, n, ErrMalformed
+	}
 	if !sawEntry && len(bytes.TrimSpace(data)) > 0 && !bytes.Contains(data, []byte("__metadata")) {
 		return nil, n, ErrMalformed
 	}
@@ -298,7 +349,7 @@ var pnpmVersion = regexp.MustCompile(`(?m)^lockfileVersion:\s*['"]?(\d+)`)
 func parsePnpm(data []byte) ([]string, Notes, error) {
 	var n Notes
 	m := pnpmVersion.FindSubmatch(data)
-	if m == nil {
+	if m == nil || !yamlMapping(data) {
 		return nil, n, ErrMalformed
 	}
 	v5 := string(m[1]) == "5" || len(m[1]) == 1 && m[1][0] < '5'
