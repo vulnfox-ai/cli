@@ -196,7 +196,21 @@ func TestServerWithoutAnonAccessAsksForKey(t *testing.T) {
 func TestScanOnGitHubActionsStillNeedsKey(t *testing.T) {
 	f := newFake(t)
 	_, _, err := run(t, f, map[string]string{"GITHUB_ACTIONS": "true"}, "", "scan", "--purl", "pkg:npm/lodash@4.17.20")
-	if err == nil || !strings.Contains(err.Error(), "No key") || len(f.anon) != 0 || len(f.bodies) != 0 {
-		t.Fatalf("err=%v anon=%v bodies=%d", err, f.anon, len(f.bodies))
+	if exitCode(err) != 2 || len(f.anon) != 0 || len(f.bodies) != 0 {
+		t.Fatalf("exit %d err=%v anon=%v bodies=%d", exitCode(err), err, f.anon, len(f.bodies))
+	}
+	// The reason, not a generic "no key": shared runner IPs share the per-IP allowance.
+	for _, want := range []string{"On GitHub Actions", "runners share IP addresses", "VULNFOX_KEY", "/app/"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %q", want, err)
+		}
+	}
+	_, _, err = run(t, f, map[string]string{"GITHUB_ACTIONS": "true", "LANG": "es_AR.UTF-8"}, "", "scan", "--purl", "pkg:npm/lodash@4.17.20")
+	if err == nil || !strings.Contains(err.Error(), "IPs compartidas") {
+		t.Errorf("es: %q", err)
+	}
+	// With a key nothing changes on GitHub Actions.
+	if _, _, err := run(t, f, map[string]string{"GITHUB_ACTIONS": "true", "VULNFOX_KEY": testKey}, "", "scan", "--purl", "pkg:npm/lodash@4.17.20"); err != nil {
+		t.Errorf("keyed scan on GitHub Actions: %v", err)
 	}
 }

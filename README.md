@@ -56,7 +56,8 @@ No account (access without login, daily allowance per IP). 89 of 100 queries lef
 When it runs out the API answers `429 login_required` and the CLI prints the server's `message`
 as is (its language follows `Accept-Language`, which the CLI sends from `--lang`, `$VULNFOX_LANG`
 or the locale), exits with code `2` and does not retry. On GitHub Actions (`GITHUB_ACTIONS=true`)
-`scan` still needs a key. A server without the access without login answers 401 with the steps
+`scan` still needs a key: runners share IP addresses, so a per-IP allowance would be shared with
+unrelated projects and the first one to scan would spend it for everyone in that range. A server without the access without login answers 401 with the steps
 below. Everything else (`watch`, `stack`, `webhook`, `mcp`, `status`, `news`…) and your account's
 full quota need a key. Create it at <https://vulnfox.ai/app/> (it is shown once), then
 

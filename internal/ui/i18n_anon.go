@@ -20,6 +20,9 @@ func init() {
 		"anon.cut":     "Sin cuenta las listas traen solo la primera página.",
 		"anon.login":   "Con cuenta, tu cupo completo: `vulnfox auth login`.",
 		"anon.limited": "Se agotó el cupo sin login. Corre `vulnfox auth login` para seguir.",
+		"anon.ci": "En GitHub Actions el escaneo necesita una API key: los runners salen por IPs compartidas, " +
+			"así que el cupo sin login (por IP) lo comparten proyectos ajenos y uno solo lo agota para todos. " +
+			"Crea una key en %s/app/ y pásala como secreto en VULNFOX_KEY (la Action de VulnFox ya la pide).",
 	})
 	add("en", map[string]string{
 		"anon.mode":    "No account (access without login, daily allowance per IP).",
@@ -29,6 +32,9 @@ func init() {
 		"anon.cut":     "Without an account lists bring only the first page.",
 		"anon.login":   "With an account, your full quota: `vulnfox auth login`.",
 		"anon.limited": "The allowance without login ran out. Run `vulnfox auth login` to keep going.",
+		"anon.ci": "On GitHub Actions scanning needs an API key: runners share IP addresses, so the " +
+			"allowance without login (per IP) is shared with unrelated projects and one of them spends it for all. " +
+			"Create a key at %s/app/ and pass it as the VULNFOX_KEY secret (the VulnFox action already asks for it).",
 	})
 }
 

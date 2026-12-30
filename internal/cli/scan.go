@@ -159,7 +159,7 @@ func (a *app) scanCmd() *cobra.Command {
 			// IPs would spend the allowance of strangers.
 			cl := a.client()
 			if cl.Key == "" && a.env.Getenv("GITHUB_ACTIONS") == "true" {
-				return fmt.Errorf(ui.T(a.lang, "no_key"), a.site())
+				return &ExitError{2, fmt.Errorf(ui.T(a.lang, "anon.ci"), a.site())}
 			}
 			var jobs []scanJob
 			for _, f := range files {
