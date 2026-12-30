@@ -80,7 +80,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox search <text>` | Search CVEs, advisories, incidents and news |
 | `vulnfox briefing [--today\|--week]` | The site's security briefing: the stories of the day or the week |
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
-| `vulnfox cve --list [--urgent\|--new\|--kev]` | CVE lists like the site: what to patch first, new critical and high, KEV; `cve --search <words>` searches CVEs only |
+| `vulnfox cve --list [--urgent\|--new\|--kev\|--sort score]` | CVE lists like the site: what to patch first, new critical and high, the KEV page and the CVE explorer with its filters; `cve --search <words>` searches CVEs only |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
 | `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
@@ -188,6 +188,9 @@ failed, so a broken lockfile never looks like a clean result.
 ```sh
 vulnfox cve --list --urgent                   # the home's "patch first" ranking (default for --list)
 vulnfox cve --list --new --severity critical  # critical CVEs published in the last 14 days
+vulnfox cve --list --kev                      # the site's KEV page (/kev/), by score
+vulnfox cve --list --sort score               # the site's CVE explorer (/cves/)
+vulnfox cve --list --vendor fortinet --severity critical --sort date
 vulnfox cve --list --kev --days 30            # same as `vulnfox kev --days 30`
 vulnfox cve --search fortios ssl vpn          # like `vulnfox search`, CVEs only
 ```
@@ -197,6 +200,13 @@ plus critical and high CVEs published in the last 14, with the reasons each one 
 (exploited, critical, no auth needed, ransomware, high EPSS, recent). `--new` is the home's recent
 list, which only has critical and high CVEs, so `--severity` takes `critical`, `high` or both.
 Each list is one request; `--json` returns `{view, date, total, items}`.
+
+`--kev` alone, `--vendor`, `--severity`, `--text`, `--month YYYY-MM`, `--category`, `--platform`,
+`--ransomware` and `--sort score|date|cvss` read the site's CVE explorer (`GET /v1/cves`, the same
+rows and order as `/cves/` and `/kev/` with those filters). `--severity` takes one value there.
+It prints 50 rows by default and follows the page's "show more" up to `--limit 500`; `--json`
+returns `{view, filters, total, items}`. `--kev` with `--days` or `--max-pages` is still
+`vulnfox kev` (latest KEV additions by date).
 
 ### Scan a container image
 
