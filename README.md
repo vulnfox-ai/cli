@@ -64,12 +64,18 @@ upload`, the GitHub action, the MCP `check_stack` tool and the web app. When it 
 answers `429` and the CLI:
 
 - stops at that request and does not retry: trying again before the reset fails the same way;
+- if files were already scanned in the same run (a repository scan, or a file of more than 5,000
+  packages), shows their findings, lists the rest under **Not scanned** ("the server stopped on a
+  quota") and says how many were left out. Those findings were already charged: they are not
+  thrown away;
 - prints the quota size and when it resets (00:00 UTC, from `Retry-After`), for example:
   `daily scan quota of the account reached: 50 per day, shared by all its keys (…). It resets at
   2026-12-22 00:00 UTC (in 3 h 05 min). Not retried automatically: run it again then.`;
-- exits with code `2` (an error, never `1`), prints nothing on stdout with `--json` and writes no
-  SARIF, so a spent quota never looks like a clean scan; with `--summary-out` the reason goes to
-  the job summary.
+- exits with code `2` (an error, never `1`, even with no findings) and writes no SARIF: a partial
+  upload to code scanning would close the alerts of the files it did not scan. With `--json`, stdout
+  is empty when nothing was scanned; otherwise it holds the partial result, the files with reason
+  `quota` and `stopped` (the server's reason). With `--summary-out` the reason goes to the job
+  summary.
 
 A spent request limit (`60 per minute`, `5000 per day`) is reported the same way with its wait.
 
@@ -171,8 +177,13 @@ repository, and nothing from the project is run (no Maven, Gradle, npm or pip). 
   make the result incomplete. `--include-ignored` scans ignored files too; scan a nested
   repository with `vulnfox scan <dir>`. Outside a git repository it walks everything (each
   directory's `.gitignore` still applies) and says so;
-- stops after 25 directory levels, 200,000 entries or 200 dependency files and says so (the
-  result is then incomplete).
+- stops after 25 directory levels (`--max-depth N`, up to 100), 200 dependency files
+  (`--max-files N`, up to 1000; each one is a scan of the quota) or 200,000 directory entries (fixed),
+  says which limit it reached and how to raise it, and reports the result as incomplete.
+
+If the API does not recognize some of the package URLs it was sent (it answers `n_invalid`), the
+file is marked *partial* and the first rejected ones are shown with the reason, so a file is never
+reported clean when part of it was not checked. Older API versions do not send the count.
 
 Each dependency file is **one scan of the daily quota** (see *Quotas*), plus one more per 5,000
 package URLs: a repository with 12 lockfiles uses 12 scans. The count is printed before anything
@@ -332,7 +343,9 @@ subproyectos (Java, Python, Node, Go y más; ver *Scan a repository*), no entra 
 `.git` ni entornos virtuales, no sigue enlaces simbólicos, respeta `.gitignore`, no entra en
 repositorios anidados y al final lista lo que no pudo revisar. Cada archivo de dependencias es un
 escaneo del cupo diario: antes de enviar dice cuántos va a usar, en una terminal pregunta desde 10
-(`--yes` no pregunta) y `--max-scans N` no envía nada si se usarían más de N.
+(`--yes` no pregunta) y `--max-scans N` no envía nada si se usarían más de N. Corta a 25 niveles
+(`--max-depth`, hasta 100) o 200 archivos (`--max-files`, hasta 1000) y dice cuál tocó. Si el cupo
+se agota a mitad de camino, muestra lo ya escaneado, lista el resto como no escaneado y sale con `2`.
 Si la cuenta agota su cupo diario de escaneos, `scan` y `stack upload` terminan con código `2`,
 dicen el tamaño del cupo y a qué hora se renueva (00:00 UTC) y no reintentan solos (ver *Quotas*).
 

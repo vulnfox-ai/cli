@@ -90,9 +90,7 @@ func TestWalkGitignore(t *testing.T) {
 		"vendored/lib/package-lock.json":     "{}",
 		"deep/a/b/c/d/e/f/package-lock.json": "{}",
 	})
-	defer func(d int) { MaxDepth = d }(MaxDepth)
-	MaxDepth = 5
-	res, err := Walk(root)
+	res, err := WalkWith(root, Options{MaxDepth: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +111,7 @@ func TestWalkGitignore(t *testing.T) {
 	if got := skips(res.Skipped); !slices.Equal(got, wantS) {
 		t.Errorf("skipped:\n got %v\nwant %v", got, wantS)
 	}
-	if !res.Truncated || res.TruncatedBy != "depth" {
+	if !res.Truncated || res.TruncatedBy != "depth" || res.Limit != 5 {
 		t.Errorf("deep tree: truncated=%v by %q, want depth", res.Truncated, res.TruncatedBy)
 	}
 	if res.IgnoredDirs != 4 { // dist, local-only, tmp-lock, api/examples
@@ -133,7 +131,7 @@ func TestWalkGitignore(t *testing.T) {
 	}
 
 	// --include-ignored: everything except the nested repository and the depth limit.
-	all, err := WalkWith(root, Options{IncludeIgnored: true})
+	all, err := WalkWith(root, Options{IncludeIgnored: true, MaxDepth: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
