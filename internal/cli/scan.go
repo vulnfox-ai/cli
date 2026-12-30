@@ -81,8 +81,8 @@ func (a *app) scanCmd() *cobra.Command {
 		Long: "Check lockfiles, SBOMs, container images or package URLs against OSV and VulnFox (KEV,\n" +
 			"EPSS) without saving anything. Formats: package-lock.json, requirements.txt, poetry.lock,\n" +
 			"go.mod, Gemfile.lock, Cargo.lock, composer.lock, CycloneDX and SPDX (JSON), plus pom.xml,\n" +
-			"gradle.lockfile, yarn.lock, pnpm-lock.yaml, uv.lock and Pipfile.lock (read here; only\n" +
-			"package URLs are sent).\n\n" +
+			"gradle.lockfile (and Gradle 4.8-5 gradle/dependency-locks), yarn.lock, pnpm-lock.yaml,\n" +
+			"uv.lock and Pipfile.lock (read here; only package URLs are sent).\n\n" +
 			"Without files (or with a directory) it walks the tree, subprojects included, and checks\n" +
 			"every dependency file it finds. It skips .git, node_modules, vendor, virtual environments\n" +
 			"and build output, does not follow symbolic links and never runs project code. Files it\n" +

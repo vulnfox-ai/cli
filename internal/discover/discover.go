@@ -7,6 +7,7 @@
 package discover
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path"
@@ -88,6 +89,7 @@ var localNames = map[string]string{
 	"pom.xml":                     "pom",
 	"gradle.lockfile":             "gradle-lockfile",
 	"buildscript-gradle.lockfile": "gradle-lockfile",
+	"settings-gradle.lockfile":    "gradle-lockfile",
 	"yarn.lock":                   "yarn-lock",
 	"pnpm-lock.yaml":              "pnpm-lock",
 	"uv.lock":                     "uv-lock",
@@ -115,11 +117,22 @@ var needsLock = map[string]string{
 var lockGroup = map[string]string{
 	"package-lock.json": "node", "npm-shrinkwrap.json": "node", "yarn.lock": "node", "pnpm-lock.yaml": "node",
 	"poetry.lock": "python", "uv.lock": "python", "Pipfile.lock": "python",
-	"gradle.lockfile": "gradle",
+	"gradle.lockfile": "gradle", // buildscript- and settings- lockfiles lock plugins, not the build's dependencies
 	"Cargo.lock":      "cargo", "Gemfile.lock": "ruby", "composer.lock": "php",
 }
 
 var sameDirOnly = map[string]bool{"gradle": true, "pipfile": true}
+
+// LegacyGradleLocks is the format of a gradle/dependency-locks directory (Gradle 4.8 to 5.x
+// wrote one <configuration>.lockfile per configuration there; Gradle 6+ writes gradle.lockfile).
+// The directory is one manifest: its files repeat most coordinates, and checking them one by one
+// would cost one scan per configuration.
+const LegacyGradleLocks = "gradle-legacy-locks"
+
+// isLegacyGradleLocks reports a gradle/dependency-locks directory (rel path, forward slashes).
+func isLegacyGradleLocks(rel string) bool {
+	return path.Base(rel) == "dependency-locks" && path.Base(path.Dir(rel)) == "gradle"
+}
 
 // Recognized but not supported yet.
 var unsupportedNames = map[string]string{
@@ -151,6 +164,9 @@ func Classify(dir, name string) (format string, mode Mode, ok bool, reason strin
 		return f, Local, true, ""
 	}
 	lower := strings.ToLower(name)
+	if strings.HasSuffix(name, ".lockfile") && isLegacyGradleLocks(dir) {
+		return "gradle-lockfile", Local, true, "" // one file of a legacy lock directory, given by hand
+	}
 	if strings.HasSuffix(lower, ".txt") && (strings.HasPrefix(lower, "requirements") || path.Base(dir) == "requirements") {
 		return "requirements", Upload, true, ""
 	}
@@ -221,6 +237,17 @@ func Walk(root string) (*Result, error) {
 			if p != root && (skipDirs[name] || isVirtualenv(p)) {
 				return fs.SkipDir
 			}
+			if p != root && isLegacyGradleLocks(rel) {
+				if hasLockfiles(p) {
+					project := path.Dir(path.Dir(rel))
+					if locks[project] == nil {
+						locks[project] = map[string]bool{}
+					}
+					locks[project]["gradle"] = true
+					res.Manifests = append(res.Manifests, Manifest{Path: rel, Format: LegacyGradleLocks, Mode: Local})
+				}
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -277,6 +304,58 @@ func covered(locks map[string]map[string]bool, dir, group string) bool {
 		dir = path.Dir(dir)
 	}
 }
+
+// hasLockfiles reports a directory with at least one regular *.lockfile.
+func hasLockfiles(dir string) bool {
+	files, _ := LegacyLockfiles(dir)
+	return len(files) > 0
+}
+
+// MaxLegacyLockfiles caps the files read from one gradle/dependency-locks directory.
+var MaxLegacyLockfiles = 200
+
+// LegacyLockfiles lists the regular *.lockfile files of a gradle/dependency-locks directory,
+// sorted (symbolic links are not followed).
+func LegacyLockfiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".lockfile") {
+			out = append(out, filepath.Join(dir, e.Name()))
+			if len(out) >= MaxLegacyLockfiles {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// ReadLegacyLocks reads the lockfiles of a gradle/dependency-locks directory as one Gradle
+// lockfile, up to maxBytes in total.
+func ReadLegacyLocks(dir string, maxBytes int64) ([]byte, error) {
+	files, err := LegacyLockfiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(out)+len(b)+1) > maxBytes {
+			return nil, ErrTooLarge
+		}
+		out = append(append(out, b...), '\n')
+	}
+	return out, nil
+}
+
+// ErrTooLarge is returned when a dependency file is over the API's size limit.
+var ErrTooLarge = errors.New("too_large")
 
 // isVirtualenv reports a Python virtual environment with any name (it has pyvenv.cfg).
 func isVirtualenv(dir string) bool {

@@ -238,3 +238,24 @@ func TestScanExplicitLocalFormat(t *testing.T) {
 		t.Errorf("bad yarn.lock: %v", err)
 	}
 }
+
+// A legacy gradle/dependency-locks directory is checked as one file: one request, the
+// coordinates of all its configurations once.
+func TestScanLegacyGradleLocks(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"build.gradle": "",
+		"gradle/dependency-locks/compileClasspath.lockfile": "# Gradle\ncom.google.guava:guava:30.1-jre\n",
+		"gradle/dependency-locks/runtimeClasspath.lockfile": "com.google.guava:guava:30.1-jre\norg.yaml:snakeyaml:1.26\n",
+	})
+	t.Chdir(root)
+	out, _, err := run(t, f, env, "", "scan")
+	if err != nil || !strings.Contains(out, "gradle/dependency-locks") || strings.Contains(out, "Incomplete") {
+		t.Errorf("scan: %v\n%s", err, out)
+	}
+	if len(f.bodies) != 1 || len(list(f.lastBody, "components")) != 2 {
+		t.Errorf("requests %d, last %v", len(f.bodies), f.lastBody)
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -106,14 +105,24 @@ func readManifest(p string) ([]byte, error) {
 	return os.ReadFile(p)
 }
 
-var errTooLarge = errors.New("too_large")
+var errTooLarge = discover.ErrTooLarge
 
 // manifestJob builds the scan job of one dependency file. It returns a skip reason when there
 // is nothing to send, or an error when the file cannot be read in its format.
 func (a *app) manifestJob(name, format string, mode discover.Mode) (*scanJob, string, error) {
-	data, err := readManifest(name)
+	var data []byte
+	var err error
+	if format == discover.LegacyGradleLocks {
+		data, err = discover.ReadLegacyLocks(name, maxFile)
+	} else {
+		data, err = readManifest(name)
+	}
 	if err != nil {
 		return nil, "", err
+	}
+	parseAs := format
+	if format == discover.LegacyGradleLocks {
+		parseAs = "gradle-lockfile"
 	}
 	job := &scanJob{name: name, format: format, mode: mode.String()}
 	if mode == discover.Upload {
@@ -130,7 +139,7 @@ func (a *app) manifestJob(name, format string, mode discover.Mode) (*scanJob, st
 		job.bodies = []map[string]any{{"filename": filepath.Base(name), "content": string(data)}}
 		return job, "", nil
 	}
-	purls, notes, err := discover.Parse(format, data)
+	purls, notes, err := discover.Parse(parseAs, data)
 	if err != nil {
 		return nil, "", err
 	}
@@ -147,7 +156,7 @@ func (a *app) manifestJob(name, format string, mode discover.Mode) (*scanJob, st
 
 // localFormat is the Local format of an explicit file argument, if it is one.
 func localFormat(p string) (string, bool) {
-	f, mode, ok, _ := discover.Classify(path.Base(filepath.ToSlash(filepath.Dir(p))), filepath.Base(p))
+	f, mode, ok, _ := discover.Classify(filepath.ToSlash(filepath.Dir(p)), filepath.Base(p))
 	return f, ok && mode == discover.Local
 }
 
