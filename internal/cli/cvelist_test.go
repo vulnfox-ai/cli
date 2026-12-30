@@ -255,3 +255,32 @@ func TestKEVJSONNoMatchesIsEmptyArray(t *testing.T) {
 		t.Errorf("want items: [], got err=%v\n%s", err, out)
 	}
 }
+
+// The site's search groups ("advisory --search", "news --search") are /v1/search with one kind,
+// like `cve --search`; list filters next to --search are an error, not ignored.
+func TestSearchOneKind(t *testing.T) {
+	f := newFake(t)
+	out, _, err := run(t, f, nil, "", "advisory", "--search", "log4j", "core")
+	if err != nil || !strings.Contains(out, "A-1") || strings.Contains(out, "CVE-2021-44228") {
+		t.Errorf("advisory --search: %v\n%s", err, out)
+	}
+	out, _, err = run(t, f, nil, "", "advisories", "--search", "log4j", "core", "--json")
+	var res map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &res) != nil || res["advisory"] == nil || res["cve"] != nil {
+		t.Errorf("advisory --search --json: %v %s", err, out)
+	}
+	out, _, err = run(t, f, nil, "", "news", "--search", "log4j", "core", "--json")
+	res = nil
+	if err != nil || json.Unmarshal([]byte(out), &res) != nil || res["advisory"] != nil || res["cve"] != nil {
+		t.Errorf("news --search --json: %v %s", err, out)
+	}
+	for _, args := range [][]string{
+		{"advisory", "--search"}, {"news", "--search"},
+		{"advisory", "--search", "x", "--source", "msrc"}, {"news", "--search", "x", "--today"},
+		{"advisory", "x"}, {"news", "x"},
+	} {
+		if _, _, err := run(t, f, nil, "", args...); err == nil {
+			t.Errorf("%v must fail", args)
+		}
+	}
+}
