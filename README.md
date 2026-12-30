@@ -165,12 +165,30 @@ repository, and nothing from the project is run (no Maven, Gradle, npm or pip). 
 - skips installed dependencies and caches (`node_modules`, `vendor`, `.venv` and any virtualenv,
   `site-packages`, `.gradle`, `.m2`, `target`, `.terraform`, …) and VCS data (`.git`, `.hg`, …);
 - never follows symbolic links, so it cannot leave the directory you gave it;
-- stops after 200,000 entries or 1,000 dependency files and says so.
+- inside a git repository, applies `.gitignore` (every level, plus `.git/info/exclude`; not the
+  global `core.excludesFile`) and does not enter nested repositories such as submodules: ignored
+  dependency files and nested repositories are listed under **Outside the repository** and do not
+  make the result incomplete. `--include-ignored` scans ignored files too; scan a nested
+  repository with `vulnfox scan <dir>`. Outside a git repository it walks everything (each
+  directory's `.gitignore` still applies) and says so;
+- stops after 25 directory levels, 200,000 entries or 200 dependency files and says so (the
+  result is then incomplete).
+
+Each dependency file is **one scan of the daily quota** (see *Quotas*), plus one more per 5,000
+package URLs: a repository with 12 lockfiles uses 12 scans. The count is printed before anything
+is sent (and is `scans` in `--json`); in a terminal, `scan` asks before using 10 or more
+(`--yes` skips the question), and `--max-scans N` makes it send nothing when the run would use
+more than N, which keeps a CI job from spending the whole quota:
+
+```sh
+vulnfox scan --max-scans 10 --fail-on high
+```
 
 It is honest about what it could not check. At the end you get **Not scanned** (with the reason
 and how to fix it) and **Errors**, and the last line says *Incomplete result* unless every file
 was checked in full:
 
+- an empty dependency file is listed as such (nothing is sent for it);
 - a manifest without its lockfile (`package.json`, `pyproject.toml`, `Pipfile`, `build.gradle`,
   `Cargo.toml`, …) only has version ranges: create the lockfile (`npm install`, `poetry lock`,
   `uv lock`, `pipenv lock`, `gradle dependencies --write-locks`) and scan again;
@@ -311,7 +329,10 @@ empieza con `es` (o con `--lang es`). Crea tu API key en <https://vulnfox.ai/es/
 `vulnfox auth login`. Para CI: `VULNFOX_KEY=… vulnfox scan package-lock.json --fail-on high`.
 `vulnfox scan` sin argumentos busca los archivos de dependencias del directorio actual y sus
 subproyectos (Java, Python, Node, Go y más; ver *Scan a repository*), no entra en `node_modules`,
-`.git` ni entornos virtuales, no sigue enlaces simbólicos y al final lista lo que no pudo revisar.
+`.git` ni entornos virtuales, no sigue enlaces simbólicos, respeta `.gitignore`, no entra en
+repositorios anidados y al final lista lo que no pudo revisar. Cada archivo de dependencias es un
+escaneo del cupo diario: antes de enviar dice cuántos va a usar, en una terminal pregunta desde 10
+(`--yes` no pregunta) y `--max-scans N` no envía nada si se usarían más de N.
 Si la cuenta agota su cupo diario de escaneos, `scan` y `stack upload` terminan con código `2`,
 dicen el tamaño del cupo y a qué hora se renueva (00:00 UTC) y no reintentan solos (ver *Quotas*).
 

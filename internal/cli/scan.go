@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,9 @@ var rank = map[string]int{"low": 1, "medium": 2, "high": 3, "critical": 4}
 
 // batch is how many package URLs go in one /v1/scan request (the API takes up to 20,000).
 const batch = 5000
+
+// confirmAt is how many scans of the daily quota a run may use before asking, in a terminal.
+const confirmAt = 10
 
 // fails reports whether finding f reaches level. Malicious packages always fail; "possible"
 // findings (version could not be compared) never do.
@@ -74,7 +78,8 @@ type scanResult struct {
 func (a *app) scanCmd() *cobra.Command {
 	var failOn, platform, sbomOut, sarifOut, summaryOut string
 	var purls, images []string
-	var ignoreUnfixed bool
+	var ignoreUnfixed, includeIgnored, yes bool
+	var maxScans int
 	c := &cobra.Command{
 		Use:   "scan [file|dir…]",
 		Short: "Check a repository, lockfiles, SBOMs, container images or purls against OSV without saving anything",
@@ -85,9 +90,14 @@ func (a *app) scanCmd() *cobra.Command {
 			"uv.lock and Pipfile.lock (read here; only package URLs are sent).\n\n" +
 			"Without files (or with a directory) it walks the tree, subprojects included, and checks\n" +
 			"every dependency file it finds. It skips .git, node_modules, vendor, virtual environments\n" +
-			"and build output, does not follow symbolic links and never runs project code. Files it\n" +
-			"cannot check (no lockfile, unsupported format, parse errors) are listed; with any error the\n" +
-			"exit code is 2, and a partial result is never reported as complete.\n\n" +
+			"and build output, does not follow symbolic links and never runs project code. Inside a git\n" +
+			"repository it applies .gitignore (--include-ignored scans ignored files too) and does not\n" +
+			"enter nested repositories; it stops at 25 directory levels or 200 dependency files. Files it\n" +
+			"cannot check (no lockfile, unsupported format, empty, parse errors) are listed; with any\n" +
+			"error the exit code is 2, and a partial result is never reported as complete.\n\n" +
+			"Each dependency file is one scan of the daily quota (plus one per 5,000 packages): the count\n" +
+			"is shown before sending, a terminal asks from 10 scans on (--yes skips the question) and\n" +
+			"--max-scans N refuses to send more than N, for CI.\n\n" +
 			"--image reads the image locally with Syft (Docker or Podman daemon, a registry, or a\n" +
 			"docker-archive:/oci-archive: tar) and sends only the package list. OS packages are checked\n" +
 			"for Debian 11-13, Ubuntu 20.04-26.04 LTS, Alpine 3.19+ and Red Hat 8-10 (UBI); language\n" +
@@ -150,7 +160,7 @@ func (a *app) scanCmd() *cobra.Command {
 			if len(roots) > 0 {
 				disc = &discovery{}
 				for _, root := range roots {
-					found, err := a.walk(root, disc)
+					found, err := a.walk(root, disc, discover.Options{IncludeIgnored: includeIgnored})
 					if err != nil {
 						return &ExitError{2, err}
 					}
@@ -177,6 +187,9 @@ func (a *app) scanCmd() *cobra.Command {
 			}
 			if len(purls) > 0 {
 				jobs = append(jobs, scanJob{name: "--purl", bodies: chunks(purls)})
+			}
+			if err := a.checkQuota(jobs, disc, maxScans, yes); err != nil {
+				return err
 			}
 			failed := false
 			var results []scanResult
@@ -283,7 +296,40 @@ func (a *app) scanCmd() *cobra.Command {
 	f.BoolVar(&ignoreUnfixed, "ignore-unfixed", false, "hide findings with no fixed version yet")
 	f.StringVar(&sarifOut, "sarif-out", "", "also write the findings as SARIF 2.1.0 (GitHub code scanning)")
 	f.StringVar(&summaryOut, "summary-out", "", "also write a Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
+	f.BoolVar(&includeIgnored, "include-ignored", false, "also scan dependency files that .gitignore ignores")
+	f.IntVar(&maxScans, "max-scans", 0, "send nothing if the run would use more than this many scans of the quota (0 = no limit)")
+	f.BoolVarP(&yes, "yes", "y", false, "do not ask before using many scans of the quota")
 	return c
+}
+
+// checkQuota says how many scans of the daily quota the run uses (one per request to
+// /v1/scan) before anything is sent, refuses runs over --max-scans and, in a terminal, asks
+// before a large one. Nothing is spent when it returns an error.
+func (a *app) checkQuota(jobs []scanJob, disc *discovery, maxScans int, yes bool) error {
+	scans := 0
+	for _, j := range jobs {
+		scans += len(j.bodies)
+	}
+	if disc != nil {
+		disc.scans = scans
+	}
+	if maxScans > 0 && scans > maxScans {
+		return &ExitError{2, fmt.Errorf(ui.T(a.lang, "scan_quota_over"), scans, maxScans)}
+	}
+	if scans <= 1 {
+		return nil
+	}
+	fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "scan_quota")+"\n", scans, batch)
+	if scans < confirmAt || yes || !a.env.StdinTTY || !a.env.TTY {
+		return nil
+	}
+	_, _ = fmt.Fprint(a.env.Stderr, ui.T(a.lang, "scan_confirm"))
+	line, _ := bufio.NewReader(a.env.Stdin).ReadString('\n')
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes", "s", "si", "sí":
+		return nil
+	}
+	return &ExitError{2, errors.New(ui.T(a.lang, "scan_cancelled"))}
 }
 
 // quotaSummary leaves the reason in --summary-out when a quota stopped the scan, so a CI job
