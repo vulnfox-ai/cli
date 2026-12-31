@@ -1,0 +1,1 @@
+{"name":"corpus","version":"1.0.0","private":true,"workspaces":["packages/*"],"dependencies":{"express":"4.17.1","@babel/core":"^7.20.0","lodash-old":"npm:lodash@4.17.20","minimist":"~1.2.0","debug":">=2 <3","left-pad":"https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"},"devDependencies":{"@types/node":"^20"}}

@@ -25,3 +25,27 @@ literal or own-property version; the rest unresolved).
 | `python/pipenv/Pipfile.lock` | pypa/pipenv@dae175a6dbdfa87457b4f1c9b58f01e2fee6bff0 `Pipfile.lock` |
 | `python/uv-app/` | generated with `uv lock` from the `pyproject.toml` next to it: ranges, extras (`requests[socks]`), a dotted name (`zope.interface`), an editable path member and a git dependency. `uv-export.txt` is `uv export --all-groups --no-hashes` of the same project: `TestRealUvMatchesUvExport` checks the parser against it |
 | `python/pipenv-app/` | generated with `pipenv lock` from the `Pipfile` next to it (same kinds of dependencies) |
+
+## Node (generated with the real tools)
+
+`node/mono-*/` is one small workspace project (root plus `packages/ui` and `packages/core`): exact
+versions, ranges (`^`, `~`, `>=2 <3`), an `npm:` alias (`lodash-old` → `lodash@4.17.20`), a
+registry tarball URL (`left-pad`), a dev dependency and their transitive dependencies. Each
+directory is the same `package.json` files locked by one tool with `install` (`node_modules`
+left out):
+
+| Path | Tool | Lockfile |
+|---|---|---|
+| `node/mono-yarn1/yarn.lock` | yarn 1.22.22 | v1 |
+| `node/mono-yarn3/yarn.lock` | yarn 3.8.7 | Berry, `__metadata` version 6 |
+| `node/mono-yarn4/yarn.lock` | yarn 4.19.0 | Berry, `__metadata` version 10 |
+| `node/mono-pnpm7/pnpm-lock.yaml` | pnpm 7.33.7 | `lockfileVersion: 5.4` |
+| `node/mono-pnpm8/pnpm-lock.yaml` | pnpm 8.15.9 | `'6.0'` |
+| `node/mono-pnpm9/pnpm-lock.yaml` | pnpm 9.15.9 | `'9.0'` |
+| `node/mono-pnpm10/pnpm-lock.yaml` | pnpm 10.34.10 | `'9.0'` |
+
+`TestRealNodeToolsAgree` checks that all seven give the same 98 packages. The one known
+difference: yarn 4 locked `electron-to-chromium@1.5.515` from its metadata cache, the others
+`1.5.516`. The same parsers were also run (not committed) on a single-package project locked by
+these tools and by npm, and on the public lockfiles of facebook/react, babel/babel, yarnpkg/berry
+and vuejs/core: no errors, and every package URL is accepted by the API's `from_purl`.

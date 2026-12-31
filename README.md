@@ -155,7 +155,7 @@ directory and checks each one. Paths in the output are relative to where you ran
 | Python | `requirements*.txt`, `poetry.lock` | file sent |
 | Python | `uv.lock`, `Pipfile.lock` | read locally, package URLs sent |
 | Node | `package-lock.json`, `npm-shrinkwrap.json` | file sent |
-| Node | `yarn.lock` (v1 and Berry), `pnpm-lock.yaml` (v5–v9) | read locally, package URLs sent |
+| Node | `yarn.lock` (v1 and Berry), `pnpm-lock.yaml` (v5–v9) | read locally, package URLs sent (a cut or garbled lockfile is refused, not half read) |
 | Go | `go.mod` | file sent |
 | Others | `Cargo.lock`, `Gemfile.lock`, `composer.lock`, `bom.json`, `*.cdx.json`, `*.spdx.json` | file sent |
 
