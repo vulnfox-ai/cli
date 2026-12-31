@@ -1,0 +1,18 @@
+# notes: {"DirectOnly":false,"Unresolved":0,"NonRegistry":1,"Unpinned":0}
+pkg:pypi/asgiref@3.14.0
+pkg:pypi/certifi@2026.11.20
+pkg:pypi/charset-normalizer@3.5.3
+pkg:pypi/django@4.2.30
+pkg:pypi/idna@3.22
+pkg:pypi/iniconfig@2.3.1
+pkg:pypi/packaging@26.4
+pkg:pypi/pluggy@1.7.0
+pkg:pypi/pysocks@1.7.1
+pkg:pypi/pytest@7.4.0
+pkg:pypi/requests@2.31.0
+pkg:pypi/setuptools@84.2.1
+pkg:pypi/six@1.16.0
+pkg:pypi/sqlparse@0.6.1
+pkg:pypi/typing-extensions@4.16.0
+pkg:pypi/urllib3@2.8.1
+pkg:pypi/zope.interface@6.0

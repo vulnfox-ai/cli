@@ -1,0 +1,43 @@
+-e ./libs/local-lib
+    # via corpus
+asgiref==3.14.0
+    # via django
+attrs @ git+https://github.com/python-attrs/attrs@1e2f6f9cac5cc60f0adab051c14adf09ffe39155
+    # via corpus
+certifi==2026.11.20
+    # via requests
+charset-normalizer==3.5.3
+    # via requests
+colorama==0.4.6 ; sys_platform == 'win32'
+    # via pytest
+django==4.2.30
+    # via corpus
+idna==3.22
+    # via requests
+iniconfig==2.3.1
+    # via pytest
+packaging==26.4
+    # via pytest
+pillow==10.4.0
+    # via corpus
+pluggy==1.7.0
+    # via pytest
+pysocks==1.7.1
+    # via requests
+pytest==7.4.0
+requests==2.31.0
+    # via corpus
+setuptools==84.2.1
+    # via zope-interface
+six==1.16.0
+    # via local-lib
+sqlparse==0.6.1
+    # via django
+typing-extensions==4.16.0
+    # via corpus
+tzdata==2026.6 ; sys_platform == 'win32'
+    # via django
+urllib3==2.8.1
+    # via requests
+zope-interface==6.0
+    # via corpus
