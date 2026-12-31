@@ -174,15 +174,13 @@ func TestAllWorkflowsBaseline(t *testing.T) {
 func TestCIWorkflow(t *testing.T) {
 	wf := loadWorkflow(t, filepath.Join(repoRoot(t), ".github", "workflows", "ci.yml"))
 	tr := triggers(wf.On)
-	if len(tr) != 2 {
-		t.Errorf("ci.yml: want only push and pull_request, got %v", keys(tr))
+	// Only pull_request: the "PR events only" Actions policy blocks push, so a push trigger
+	// would end in startup_failure after every merge.
+	if len(tr) != 1 {
+		t.Errorf("ci.yml: want only pull_request, got %v", keys(tr))
 	}
 	if _, ok := tr["pull_request"]; !ok {
 		t.Error("ci.yml: pull_request trigger missing (required checks run there)")
-	}
-	push, _ := tr["push"].(map[string]any)
-	if branches, _ := push["branches"].([]any); len(branches) != 1 || branches[0] != "main" {
-		t.Errorf("ci.yml: push must be limited to main, got %v", push)
 	}
 	if !equalPerms(perms(t, wf.Permissions), map[string]string{"contents": "read"}) {
 		t.Errorf("ci.yml: want permissions contents: read, got %v", wf.Permissions)
