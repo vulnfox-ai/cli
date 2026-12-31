@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -30,17 +31,24 @@ type incidentFilter struct {
 
 func (a *app) incidentCmd() *cobra.Command {
 	var f incidentFilter
-	var listFlag, hot, recent, search bool
+	var listFlag, hot, recent, search, global bool
 	var limit, maxPages int
 	c := &cobra.Command{
-		Use:     "incident [ID | --search words…]",
+		Use:     "incident [ID | --search [--global] words…]",
 		Aliases: []string{"incidents"},
 		Short:   "Incidents and hacks from the news of the last 30 days (or one incident by ID)",
 		Long: "Incidents and hacks from the news of the last 30 days, like the Incidents page of the site.\n\n" +
 			"Without arguments it lists them, hottest first (more outlets, more recent). With an ID it shows that\n" +
-			"incident: summary, CVEs, victim, attacker and the news stories it comes from.",
+			"incident: summary, CVEs, victim, attacker and the news stories it comes from.\n\n" +
+			"--search filters the incidents of the last 30 days here, word by word, like the filter box of the\n" +
+			"Incidents page. --search --global asks the site's general search instead (/v1/search, the\n" +
+			"Incidents group of the Search page): it also looks in the summaries, goes back 365 days, orders by\n" +
+			"relevance and returns at most 20 incidents (10 without an account), so its rows can differ from the\n" +
+			"Incidents page and from --search alone. With --global the table has no CVE column, and --sector,\n" +
+			"--region, --cve and --hot do not work: the search does not return those fields.",
 		Example: "  vulnfox incident --list --hot\n  vulnfox incident --recent --kind ransomware --region latam\n" +
-			"  vulnfox incident --search hospital\n  vulnfox incident 20261219-a1b2c3",
+			"  vulnfox incident --search hospital\n  vulnfox incident --search --global microsoft\n" +
+			"  vulnfox incident 20261219-a1b2c3",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if limit < 1 {
@@ -61,6 +69,12 @@ func (a *app) incidentCmd() *cobra.Command {
 				if v.val != "" && !slices.Contains(v.ok, v.val) {
 					return fmt.Errorf("--%s %q: use one of %s", v.name, v.val, strings.Join(v.ok, ", "))
 				}
+			}
+			if global {
+				if err := globalOK(search, hot, len(args), f); err != nil {
+					return err
+				}
+				return a.searchIncidents(strings.Join(args, " "), f.kind, recent, limit)
 			}
 			if search {
 				f.words = strings.Fields(fold(strings.Join(args, " ")))
@@ -84,6 +98,7 @@ func (a *app) incidentCmd() *cobra.Command {
 	fl.BoolVar(&hot, "hot", false, "hottest first: more outlets and more recent (the default)")
 	fl.BoolVar(&recent, "recent", false, "most recently updated first")
 	fl.BoolVar(&search, "search", false, "treat the arguments as words to look for (all must match)")
+	fl.BoolVar(&global, "global", false, "with --search: the site's general search (365 days, by relevance, max 20)")
 	fl.StringVar(&f.kind, "kind", "", "only this type: "+strings.Join(incidentKinds, ", "))
 	fl.StringVar(&f.sector, "sector", "", "only this sector: "+strings.Join(incidentSectors, ", "))
 	fl.StringVar(&f.region, "region", "", "only this region: "+strings.Join(incidentRegions, ", "))
@@ -91,6 +106,105 @@ func (a *app) incidentCmd() *cobra.Command {
 	fl.IntVarP(&limit, "limit", "n", 30, "max rows")
 	fl.IntVar(&maxPages, "max-pages", defaultMaxPages, "stop after N pages of 100 rows (warns if cut)")
 	return c
+}
+
+// Most incidents /v1/search returns for one query: 20 with a key, 10 without login
+// (vuln-tracker search.LIMIT and anonquota.SEARCH_MAX). Getting that many means there may be more.
+const (
+	searchMaxKey  = 20
+	searchMaxAnon = 10
+)
+
+// globalOK checks the flags of --search --global: the search only returns id, title, type,
+// victim, outlets and date, so the filters on other fields cannot work.
+func globalOK(search, hot bool, words int, f incidentFilter) error {
+	switch {
+	case !search:
+		return fmt.Errorf("--global goes with --search: vulnfox incident --search --global <words>")
+	case words == 0:
+		return fmt.Errorf("--search --global needs words to look for")
+	case hot:
+		return fmt.Errorf("--hot does not work with --global: the search orders by relevance (use --recent for date)")
+	}
+	for _, v := range []struct {
+		name string
+		set  bool
+	}{{"sector", f.sector != ""}, {"region", f.region != ""}, {"cve", f.withCVE}} {
+		if v.set {
+			return fmt.Errorf("--%s does not work with --global: the search does not return that field "+
+				"(use --search without --global, which filters the last 30 days)", v.name)
+		}
+	}
+	return nil
+}
+
+// searchIncidents prints the incidents group of /v1/search, like the Search page of the site:
+// relevance order (or --recent), and a note when the search may have cut the results.
+func (a *app) searchIncidents(q, kind string, recent bool, limit int) error {
+	var res struct {
+		Incident []map[string]any `json:"incident"`
+	}
+	if err := a.client().Get(ctx(), "/search", url.Values{"q": {q}}, &res); err != nil {
+		return a.explain(err)
+	}
+	most := searchMaxKey
+	if a.cl.Anonymous() {
+		most = searchMaxAnon
+	}
+	capped := len(res.Incident) >= most
+	items := []map[string]any{} // never null in --json
+	for _, it := range res.Incident {
+		if it != nil && (kind == "" || str(it, "kind") == kind || str(it, "label") == kind) {
+			items = append(items, it)
+		}
+	}
+	order := "relevance"
+	if recent {
+		order = "recent"
+		sort.SliceStable(items, func(i, j int) bool { return str(items[i], "updated") > str(items[j], "updated") })
+	}
+	matched := len(items)
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	l := a.lang
+	if capped {
+		key := "inc.search.capped"
+		if a.cl.Anonymous() {
+			key = "inc.search.capped_anon"
+		}
+		defer fmt.Fprintln(a.env.Stderr, a.painter().Dim(fmt.Sprintf(ui.T(l, key), most)))
+	}
+	if a.json {
+		return a.raw(map[string]any{"q": q, "source": "search", "order": order, "total": matched,
+			"items": items, "truncated": capped, "max": most})
+	}
+	if len(items) == 0 {
+		a.printf("%s\n", ui.T(l, "inc.empty"))
+		return nil
+	}
+	t := ui.Table{Header: []string{
+		ui.T(l, "inc.col.updated"), ui.T(l, "col.id"), ui.T(l, "inc.col.kind"), ui.T(l, "inc.col.outlets"),
+		ui.T(l, "inc.col.title"),
+	}}
+	for _, it := range items {
+		outlets, _ := num(it, "outlets")
+		title := text(it["title"], l)
+		if title == "" {
+			title = str(it, "id")
+		}
+		victim := text(it["victim"], l)
+		if victim == "" {
+			victim = ui.T(l, "inc.unknown_victim")
+		}
+		t.Add(ui.C(trimDate(str(it, "updated"))), ui.Cell{Text: str(it, "id"), Dim: true},
+			ui.C(ui.T(l, "inc.kind."+incidentLabel(it))), ui.C(fmt.Sprintf("%.0f", outlets)), ui.C(title+" — "+victim))
+	}
+	t.Render(a.out(), a.painter(), a.env.Width)
+	if matched > len(items) {
+		a.printf("%s\n", a.painter().Dim(fmt.Sprintf(ui.T(l, "inc.search.shown"), len(items), matched)))
+	}
+	return nil
 }
 
 // readIncidents walks /incidents (the API keeps the last 30 days) until stop returns true, or to

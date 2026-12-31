@@ -86,6 +86,9 @@ func (a *app) search(q string, kinds []string, limit int) error {
 				if id == "" {
 					id = str(m, "published")
 				}
+				if id == "" { // incidents of /v1/search have only their last update
+					id = str(m, "updated")
+				}
 				id = trimDate(id)
 			}
 			t.Add(ui.Cell{Text: ui.T(a.lang, "type."+kind), Dim: true}, ui.C(id),

@@ -1,0 +1,182 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// searchAPI answers /v1/search like vuln-tracker: n made-up incidents for any query, cut to 20
+// with a key and to 10 on /v1/anon/search (anonquota.SEARCH_MAX), plus the other result groups.
+func searchAPI(t *testing.T, n int) (string, *[]string) {
+	t.Helper()
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		most := 20
+		switch r.URL.Path {
+		case "/v1/search":
+			if r.Header.Get("Authorization") == "" {
+				w.WriteHeader(401)
+				return
+			}
+		case "/v1/anon/search":
+			most = 10
+			w.Header().Set("X-RateLimit-Limit", "100")
+			w.Header().Set("X-RateLimit-Remaining", "42")
+		default:
+			w.WriteHeader(404)
+			return
+		}
+		inc := []map[string]any{}
+		for i := 0; i < min(n, most); i++ {
+			kind := "breach"
+			if i%2 == 1 {
+				kind = "ransomware"
+			}
+			inc = append(inc, map[string]any{
+				"id": fmt.Sprintf("202612%02d-%06x", 1+i%28, i), "kind": kind, "label": kind,
+				"title":   map[string]any{"es": fmt.Sprintf("Incidente %d", i), "en": fmt.Sprintf("Incident %d", i)},
+				"victim":  []any{"Example Corp", nil}[i%2],
+				"updated": fmt.Sprintf("2026-12-%02dT10:00:00+00:00", 1+i%28), "outlets": float64(1 + i%3),
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"api_version": "1", "q": r.URL.Query().Get("q"),
+			"cve": []any{map[string]any{"id": "CVE-2021-44228"}}, "incident": inc, "news": []any{}, "advisory": []any{}})
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1", &paths
+}
+
+func TestIncidentSearchGlobalUsesSearch(t *testing.T) {
+	base, paths := searchAPI(t, 3)
+	out, errOut, err := runAt(t, base, "incident", "--search", "--global", "example", "corp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*paths) != 1 || (*paths)[0] != "/v1/search?q=example+corp" {
+		t.Fatalf("requests = %v", *paths)
+	}
+	for _, want := range []string{"Incident 0 — Example Corp", "Incident 1 — Multiple victims", "2026-12-02", "Ransomware"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "CVE-2021-44228") {
+		t.Error("printed a result of another group")
+	}
+	if errOut != "" {
+		t.Errorf("3 of at most 20 is not cut, stderr = %q", errOut)
+	}
+}
+
+func TestIncidentSearchGlobalSaysWhenCut(t *testing.T) {
+	base, _ := searchAPI(t, 50)
+	out, errOut, err := runAt(t, base, "incident", "--search", "--global", "breach", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Total     int              `json:"total"`
+		Items     []map[string]any `json:"items"`
+		Truncated bool             `json:"truncated"`
+		Max       int              `json:"max"`
+		Source    string           `json:"source"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if res.Total != 20 || len(res.Items) != 20 || !res.Truncated || res.Max != 20 || res.Source != "search" {
+		t.Errorf("json = %+v", res)
+	}
+	if !strings.Contains(errOut, "at most 20 incidents: there may be more") {
+		t.Errorf("stderr = %q", errOut)
+	}
+}
+
+func TestIncidentSearchGlobalWithoutAccount(t *testing.T) {
+	base, paths := searchAPI(t, 50)
+	out, errOut, err := runNoKey(t, base, nil, "incident", "--search", "--global", "breach", "-n", "5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*paths) != 1 || !strings.HasPrefix((*paths)[0], "/v1/anon/search?") {
+		t.Fatalf("requests = %v", *paths)
+	}
+	if !strings.Contains(out, "5 of 10 incidents from the search") {
+		t.Errorf("stdout:\n%s", out)
+	}
+	for _, want := range []string{"Without an account the search returns at most 10 incidents", "up to 20",
+		"42 of 100 queries left today"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("missing %q in stderr %q", want, errOut)
+		}
+	}
+	// Fewer than 10: nothing was cut, so no note about it (the no-account line stays).
+	base, _ = searchAPI(t, 4)
+	_, errOut, err = runNoKey(t, base, nil, "incident", "--search", "--global", "breach")
+	if err != nil || strings.Contains(errOut, "at most") || !strings.Contains(errOut, "No account") {
+		t.Errorf("err=%v stderr=%q", err, errOut)
+	}
+}
+
+func TestIncidentSearchGlobalKindAndRecent(t *testing.T) {
+	base, _ := searchAPI(t, 6)
+	out, _, err := runAt(t, base, "incident", "--search", "--global", "x", "--kind", "ransomware", "--recent", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Order string           `json:"order"`
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, it := range res.Items {
+		if it["kind"] != "ransomware" {
+			t.Errorf("kind filter let %v through", it["kind"])
+		}
+		got = append(got, it["updated"].(string)[:10])
+	}
+	if res.Order != "recent" || strings.Join(got, ",") != "2026-12-06,2026-12-04,2026-12-02" {
+		t.Errorf("order=%s got=%v", res.Order, got)
+	}
+}
+
+func TestIncidentSearchGlobalRejectsFieldsItLacks(t *testing.T) {
+	base, paths := searchAPI(t, 3)
+	for _, args := range [][]string{
+		{"--global", "x"},
+		{"--search", "--global"},
+		{"--search", "--global", "x", "--hot"},
+		{"--search", "--global", "x", "--sector", "health"},
+		{"--search", "--global", "x", "--region", "latam"},
+		{"--search", "--global", "x", "--cve"},
+	} {
+		if _, _, err := runAt(t, base, append([]string{"incident"}, args...)...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+	if len(*paths) != 0 {
+		t.Errorf("made requests: %v", *paths)
+	}
+}
+
+// vulnfox search shows the date of an incident: /v1/search gives incidents only "updated".
+func TestSearchIncidentRowHasDate(t *testing.T) {
+	base, _ := searchAPI(t, 1)
+	out, _, err := runAt(t, base, "search", "anything")
+	if err != nil || !strings.Contains(out, "2026-12-01") {
+		t.Errorf("err=%v\n%s", err, out)
+	}
+}
