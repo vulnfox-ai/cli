@@ -82,7 +82,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
 | `vulnfox cve --list [--urgent\|--new\|--kev\|--sort score]` | CVE lists like the site: what to patch first, new critical and high, the KEV page and the CVE explorer with its filters; `cve --search <words>` searches CVEs only |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
-| `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
+| `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories; `advisory --search <words>` searches advisories only |
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
@@ -90,7 +90,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
 | `vulnfox webhook [add\|rm\|test\|rotate\|deliveries\|verify]` | Signed webhooks that receive your alerts as JSON |
-| `vulnfox news [--today] [--with-cves] [--cve <id>]` | Security news with the CVEs each story mentions, like the site's News page |
+| `vulnfox news [--today] [--with-cves] [--cve <id>]` | Security news with the CVEs each story mentions, like the site's News page; `news --search <words>` searches news only |
 | `vulnfox mcp serve` | MCP server over stdio for AI agents |
 | `vulnfox status` | At a glance: days without a critical CVE, exploited and new critical CVEs |
 | `vulnfox legal [--privacy\|--terms]` | Where to read the privacy policy and the terms of use |
@@ -288,6 +288,7 @@ claude mcp add vulnfox -- vulnfox mcp serve
 vulnfox news --list --today        # what security media published in the last 24 hours
 vulnfox news --with-cves --days 7  # only stories that mention a CVE
 vulnfox news --cve CVE-2021-44228  # who wrote about this CVE (last 30 days)
+vulnfox news --search ransomware   # like `vulnfox search`, news only
 ```
 
 The site's News page: stories from the outlets VulnFox follows, in English and Spanish, newest
