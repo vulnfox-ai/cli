@@ -151,7 +151,7 @@ directory and checks each one. Paths in the output are relative to where you ran
 
 | Ecosystem | Files | How |
 |---|---|---|
-| Java | `pom.xml`, `gradle.lockfile` | read locally, package URLs sent |
+| Java | `pom.xml`, `gradle.lockfile`, `settings-gradle.lockfile`, `gradle/dependency-locks/` (Gradle 4.8–5, checked as one file) | read locally, package URLs sent |
 | Python | `requirements*.txt`, `poetry.lock` | file sent |
 | Python | `uv.lock`, `Pipfile.lock` | read locally, package URLs sent |
 | Node | `package-lock.json`, `npm-shrinkwrap.json` | file sent |

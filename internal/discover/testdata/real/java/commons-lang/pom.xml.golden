@@ -1,0 +1,4 @@
+# notes: {"DirectOnly":true,"Unresolved":5,"NonRegistry":0,"Unpinned":0}
+pkg:maven/javax.jms/javax.jms-api@2.0.1
+pkg:maven/org.apache.commons/commons-text@1.15.0
+pkg:maven/org.easymock/easymock@5.7.0

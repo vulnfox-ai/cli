@@ -1,0 +1,3 @@
+# notes: {"DirectOnly":true,"Unresolved":19,"NonRegistry":0,"Unpinned":0}
+pkg:maven/org.webjars.npm/bootstrap@5.3.9
+pkg:maven/org.webjars.npm/font-awesome@4.7.0
