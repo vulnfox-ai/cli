@@ -28,6 +28,7 @@
     {"header": "$ vulnfox --help", "where": "/{lang}/developers/", "cli": ["--help"], "route": null, "kind": "local"},
     {"header": "$ vulnfox auth login", "where": "/{lang}/app/ y el email de invitación", "cli": ["auth", "login"], "route": null, "kind": "local"},
     {"header": "$ vulnfox watch", "where": "email de alertas", "cli": ["watch"], "route": "/watch", "kind": "account"},
+    {"header": "$ vulnfox stack upload package-lock.json", "where": "/{lang}/app/ (Hoy: onboarding, con launch)", "cli": ["stack", "upload", "package-lock.json"], "route": "/stacks", "kind": "account"},
     {"header": "$ vulnfox open . → error 404: not found", "where": "404.html", "cli": null, "route": null, "kind": "decorative", "note": "Simula un comando que falla; no es un comando de la CLI a propósito."}
   ]
 }

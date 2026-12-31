@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -46,7 +47,16 @@ func loadEspejo(t *testing.T) []espejoEntry {
 // Every header of the site is a command of this CLI: it parses, and the data ones ask for the
 // same /v1 route as the page. The fake server answers {} (the output does not matter here).
 func TestSiteHeadersAreCommands(t *testing.T) {
-	for _, h := range loadEspejo(t) {
+	spec := loadEspejo(t)
+	// Commands that read a file (`stack upload package-lock.json`) run next to a real one, or
+	// they stop at the stat and never ask for their route.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"),
+		[]byte(`{"name":"x","lockfileVersion":3,"packages":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, h := range spec {
 		if h.CLI == nil || h.Kind == "decorative" {
 			continue
 		}
