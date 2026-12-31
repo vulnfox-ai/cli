@@ -55,8 +55,10 @@ type Result struct {
 	Manifests []Manifest
 	Skipped   []Skip
 	Truncated bool
-	// TruncatedBy is the limit that stopped the walk: "entries", "manifests" or "depth".
+	// TruncatedBy is the limit that stopped the walk: "entries", "manifests" or "depth", and
+	// Limit its value in this walk (the default or the one passed in Options).
 	TruncatedBy string
+	Limit       int
 	// Repo is the root of the git work tree that holds the walk root ("" when there is none:
 	// then nested repositories are walked too, each with its own .gitignore files).
 	Repo string
@@ -68,14 +70,25 @@ type Result struct {
 type Options struct {
 	// IncludeIgnored scans files that .gitignore ignores, too.
 	IncludeIgnored bool
+	// MaxDepth and MaxFiles replace DefaultMaxDepth and DefaultMaxFiles (0 = the default).
+	// Callers check them against CeilingDepth and CeilingFiles.
+	MaxDepth int
+	MaxFiles int
 }
 
-// Limits of a walk (variables so tests can lower them).
-var (
-	MaxEntries   = 200_000 // directory entries visited
-	MaxManifests = 200     // dependency files kept (each one is at least one scan of the quota)
-	MaxDepth     = 25      // directory levels below the root
+// Limits of a repository scan, all in one place. A walk that reaches one says which one and
+// how to raise it; it is never reported as complete.
+const (
+	DefaultMaxDepth = 25      // directory levels below the root (--max-depth)
+	DefaultMaxFiles = 200     // dependency files kept, each at least one scan of the quota (--max-files)
+	MaxEntries      = 200_000 // directory entries visited; fixed, it bounds the time of a walk
+	ConfirmScans    = 10      // scans of the quota a run may use before asking, in a terminal (--yes)
+	CeilingDepth    = 100     // highest --max-depth
+	CeilingFiles    = 1000    // highest --max-files
 )
+
+// maxEntries is MaxEntries, lowered by tests.
+var maxEntries = MaxEntries
 
 // Informational reports whether a skip reason is outside the scan by design (not part of the
 // repository) rather than a dependency file that could not be checked.
@@ -228,6 +241,13 @@ func WalkWith(root string, opt Options) (*Result, error) {
 		return nil, err
 	}
 	res := &Result{}
+	maxDepth, maxFiles := DefaultMaxDepth, DefaultMaxFiles
+	if opt.MaxDepth > 0 {
+		maxDepth = opt.MaxDepth
+	}
+	if opt.MaxFiles > 0 {
+		maxFiles = opt.MaxFiles
+	}
 	// Ignore rules are relative to the repository root; prefix is the walk root's path there.
 	var ign *ignorer
 	prefix := ""
@@ -271,9 +291,12 @@ func WalkWith(root string, opt Options) (*Result, error) {
 			return nil
 		}
 		entries++
-		if entries > MaxEntries || len(res.Manifests) >= MaxManifests {
-			res.Truncated = true
-			res.TruncatedBy = map[bool]string{true: "entries", false: "manifests"}[entries > MaxEntries]
+		if entries > maxEntries {
+			res.Truncated, res.TruncatedBy, res.Limit = true, "entries", maxEntries
+			return fs.SkipAll
+		}
+		if len(res.Manifests) >= maxFiles {
+			res.Truncated, res.TruncatedBy, res.Limit = true, "manifests", maxFiles
 			return fs.SkipAll
 		}
 		name := d.Name()
@@ -291,8 +314,8 @@ func WalkWith(root string, opt Options) (*Result, error) {
 			if p != root && (skipDirs[name] || isVirtualenv(p)) {
 				return fs.SkipDir
 			}
-			if p != root && strings.Count(rel, "/")+1 > MaxDepth {
-				res.Truncated, res.TruncatedBy = true, "depth"
+			if p != root && strings.Count(rel, "/")+1 > maxDepth {
+				res.Truncated, res.TruncatedBy, res.Limit = true, "depth", maxDepth
 				return fs.SkipDir
 			}
 			if p != root && ign.ignored(repoRel(rel), true) {

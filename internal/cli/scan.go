@@ -27,9 +27,6 @@ var rank = map[string]int{"low": 1, "medium": 2, "high": 3, "critical": 4}
 // batch is how many package URLs go in one /v1/scan request (the API takes up to 20,000).
 const batch = 5000
 
-// confirmAt is how many scans of the daily quota a run may use before asking, in a terminal.
-const confirmAt = 10
-
 // fails reports whether finding f reaches level. Malicious packages always fail; "possible"
 // findings (version could not be compared) never do.
 func fails(f map[string]any, level string) bool {
@@ -73,13 +70,28 @@ type scanResult struct {
 	distros   []string // distros the API could check
 	hidden    int      // unfixed findings hidden by --ignore-unfixed
 	rawResult []map[string]any
+	// invalid counts the components the server did not recognize (n_invalid); invalidSample
+	// holds the first ones with the reason. An old server sends neither: 0.
+	invalid       int
+	invalidSample []any
+	// cut counts the requests of this file not sent because a 429 stopped the run.
+	cut int
 }
+
+// partial is true when the file was not checked in full: the parser left packages out, the
+// server rejected some, or a quota stopped it halfway.
+func (r scanResult) partial() bool {
+	return r.job.notes.Partial() || r.invalid > 0 || r.cut > 0
+}
+
+// maxInvalidSample is how many rejected components are kept per file.
+const maxInvalidSample = 20
 
 func (a *app) scanCmd() *cobra.Command {
 	var failOn, platform, sbomOut, sarifOut, summaryOut string
 	var purls, images []string
 	var ignoreUnfixed, includeIgnored, yes bool
-	var maxScans int
+	var maxScans, maxDepth, maxFiles int
 	c := &cobra.Command{
 		Use:   "scan [file|dir…]",
 		Short: "Check a repository, lockfiles, SBOMs, container images or purls against OSV without saving anything",
@@ -92,12 +104,15 @@ func (a *app) scanCmd() *cobra.Command {
 			"every dependency file it finds. It skips .git, node_modules, vendor, virtual environments\n" +
 			"and build output, does not follow symbolic links and never runs project code. Inside a git\n" +
 			"repository it applies .gitignore (--include-ignored scans ignored files too) and does not\n" +
-			"enter nested repositories; it stops at 25 directory levels or 200 dependency files. Files it\n" +
+			"enter nested repositories; it stops at 25 directory levels (--max-depth, up to 100) or 200\n" +
+			"dependency files (--max-files, up to 1000) and says which limit it reached. Files it\n" +
 			"cannot check (no lockfile, unsupported format, empty, parse errors) are listed; with any\n" +
 			"error the exit code is 2, and a partial result is never reported as complete.\n\n" +
 			"Each dependency file is one scan of the daily quota (plus one per 5,000 packages): the count\n" +
 			"is shown before sending, a terminal asks from 10 scans on (--yes skips the question) and\n" +
-			"--max-scans N refuses to send more than N, for CI.\n\n" +
+			"--max-scans N refuses to send more than N, for CI. If a quota runs out (429) halfway, what\n" +
+			"was already scanned is shown, the rest is listed as not scanned, no SARIF is written and the\n" +
+			"exit code is 2. Components the server did not recognize are counted and shown.\n\n" +
 			"--image reads the image locally with Syft (Docker or Podman daemon, a registry, or a\n" +
 			"docker-archive:/oci-archive: tar) and sends only the package list. OS packages are checked\n" +
 			"for Debian 11-13, Ubuntu 20.04-26.04 LTS, Alpine 3.19+ and Red Hat 8-10 (UBI); language\n" +
@@ -117,6 +132,12 @@ func (a *app) scanCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !slices.Contains(failLevels, failOn) {
 				return &ExitError{2, fmt.Errorf("--fail-on must be one of %v", failLevels)}
+			}
+			if maxDepth < 0 || maxDepth > discover.CeilingDepth {
+				return &ExitError{2, fmt.Errorf(ui.T(a.lang, "bad_limit"), "--max-depth", discover.CeilingDepth)}
+			}
+			if maxFiles < 0 || maxFiles > discover.CeilingFiles {
+				return &ExitError{2, fmt.Errorf(ui.T(a.lang, "bad_limit"), "--max-files", discover.CeilingFiles)}
 			}
 			if sbomOut != "" && len(images) != 1 {
 				return &ExitError{2, errors.New("--sbom-out needs exactly one --image")}
@@ -160,7 +181,7 @@ func (a *app) scanCmd() *cobra.Command {
 			if len(roots) > 0 {
 				disc = &discovery{}
 				for _, root := range roots {
-					found, err := a.walk(root, disc, discover.Options{IncludeIgnored: includeIgnored})
+					found, err := a.walk(root, disc, discover.Options{IncludeIgnored: includeIgnored, MaxDepth: maxDepth, MaxFiles: maxFiles})
 					if err != nil {
 						return &ExitError{2, err}
 					}
@@ -193,15 +214,30 @@ func (a *app) scanCmd() *cobra.Command {
 			}
 			failed := false
 			var results []scanResult
-			for _, j := range jobs {
+			// stopErr is a 429 that came after something was already scanned (and charged):
+			// what was scanned is still reported, the rest is listed as not scanned.
+			var stopErr error
+			var stopped []scanJob
+			for ji, j := range jobs {
 				r := scanResult{job: j}
 				distros := map[string]bool{}
 				skip := false
-				for _, body := range j.bodies {
+				for bi, body := range j.bodies {
 					var res map[string]any
 					if err := cl.Do(ctx(), http.MethodPost, "/scan", nil, body, &res); err != nil {
+						if rateLimited(err) && (len(results) > 0 || bi > 0) {
+							stopErr = err
+							if bi > 0 {
+								r.cut = len(j.bodies) - bi
+							} else {
+								skip = true
+								stopped = append(stopped, j)
+							}
+							break
+						}
 						if !j.discovered || fatal(err) {
-							// Stop here: no partial result and no retry (a spent quota stays spent).
+							// Nothing scanned yet: stop with no result and no retry (a spent
+							// quota stays spent).
 							a.quotaSummary(summaryOut, err)
 							return fmt.Errorf("%s: %w", j.name, a.explain(err))
 						}
@@ -219,6 +255,13 @@ func (a *app) scanCmd() *cobra.Command {
 					r.rawResult = append(r.rawResult, res)
 					n, _ := num(res, "n_components")
 					r.nComps += int(n)
+					bad, _ := num(res, "n_invalid")
+					r.invalid += int(bad)
+					for _, x := range list(res, "invalid") {
+						if len(r.invalidSample) < maxInvalidSample {
+							r.invalidSample = append(r.invalidSample, x)
+						}
+					}
 					for _, d := range list(res, "distros") {
 						if s, ok := d.(string); ok {
 							distros[s] = true
@@ -236,14 +279,38 @@ func (a *app) scanCmd() *cobra.Command {
 						}
 					}
 				}
-				if skip {
-					continue
+				if !skip {
+					for d := range distros {
+						r.distros = append(r.distros, d)
+					}
+					slices.Sort(r.distros)
+					results = append(results, r)
 				}
-				for d := range distros {
-					r.distros = append(r.distros, d)
+				if stopErr != nil {
+					stopped = append(stopped, jobs[ji+1:]...)
+					break
 				}
-				slices.Sort(r.distros)
-				results = append(results, r)
+			}
+			stopText := ""
+			if stopErr != nil {
+				stopText = a.stopText(stopErr, stopped, results)
+				for _, j := range stopped {
+					n := fileNote{Path: j.name, Format: j.format, Reason: "quota", Text: ui.T(a.lang, "reason.quota")}
+					if disc != nil {
+						disc.skipped = append(disc.skipped, n)
+					} else {
+						fmt.Fprintf(a.env.Stderr, "%s: %s\n", ui.Clean(j.name), n.Text)
+					}
+				}
+				if disc != nil {
+					disc.stopped = stopText
+				}
+				if sarifOut != "" {
+					// GitHub closes the alerts missing from an upload: a partial SARIF would
+					// close those of the files that were never scanned.
+					fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "sarif_partial")+"\n", sarifOut)
+					sarifOut = ""
+				}
 			}
 			if sarifOut != "" {
 				err := writeReport(sarifOut, false, func(w io.Writer) error { return writeSARIF(w, results, Version) })
@@ -254,10 +321,19 @@ func (a *app) scanCmd() *cobra.Command {
 			if summaryOut != "" {
 				appendTo := summaryOut == a.env.Getenv("GITHUB_STEP_SUMMARY")
 				err := writeReport(summaryOut, appendTo, func(w io.Writer) error {
-					if err := writeSummary(w, results, a.lang); err != nil || disc == nil {
+					if err := writeSummary(w, results, a.lang); err != nil {
 						return err
 					}
-					return writeDiscoverySummary(w, disc, results, a.lang)
+					if disc != nil {
+						if err := writeDiscoverySummary(w, disc, results, a.lang); err != nil {
+							return err
+						}
+					}
+					if stopText != "" {
+						_, err := fmt.Fprintf(w, "### VulnFox\n\n%s\n\n", md(stopText))
+						return err
+					}
+					return nil
 				})
 				if err != nil {
 					return &ExitError{2, err}
@@ -277,6 +353,10 @@ func (a *app) scanCmd() *cobra.Command {
 				if disc != nil {
 					a.discoveryText(disc, results)
 				}
+			}
+			if stopErr != nil {
+				// Non-zero even with no findings: a CI run must not pass on a partial scan.
+				return &ExitError{2, errors.New(stopText)}
 			}
 			if disc != nil && len(disc.errors) > 0 {
 				return &ExitError{2, fmt.Errorf(ui.T(a.lang, "disc_failed"), len(disc.errors))}
@@ -299,6 +379,8 @@ func (a *app) scanCmd() *cobra.Command {
 	f.BoolVar(&includeIgnored, "include-ignored", false, "also scan dependency files that .gitignore ignores")
 	f.IntVar(&maxScans, "max-scans", 0, "send nothing if the run would use more than this many scans of the quota (0 = no limit)")
 	f.BoolVarP(&yes, "yes", "y", false, "do not ask before using many scans of the quota")
+	f.IntVar(&maxDepth, "max-depth", 0, fmt.Sprintf("directory levels to walk (default %d, up to %d)", discover.DefaultMaxDepth, discover.CeilingDepth))
+	f.IntVar(&maxFiles, "max-files", 0, fmt.Sprintf("dependency files to scan in a walk (default %d, up to %d)", discover.DefaultMaxFiles, discover.CeilingFiles))
 	return c
 }
 
@@ -320,7 +402,7 @@ func (a *app) checkQuota(jobs []scanJob, disc *discovery, maxScans int, yes bool
 		return nil
 	}
 	fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "scan_quota")+"\n", scans, batch)
-	if scans < confirmAt || yes || !a.env.StdinTTY || !a.env.TTY {
+	if scans < discover.ConfirmScans || yes || !a.env.StdinTTY || !a.env.TTY {
 		return nil
 	}
 	_, _ = fmt.Fprint(a.env.Stderr, ui.T(a.lang, "scan_confirm"))
@@ -330,6 +412,28 @@ func (a *app) checkQuota(jobs []scanJob, disc *discovery, maxScans int, yes bool
 		return nil
 	}
 	return &ExitError{2, errors.New(ui.T(a.lang, "scan_cancelled"))}
+}
+
+// rateLimited is a 429: a quota (daily scans, or requests per minute or day) ran out.
+func rateLimited(err error) bool {
+	var e *api.Error
+	return errors.As(err, &e) && e.Status == http.StatusTooManyRequests
+}
+
+// stopText says how much a 429 left out and, with the server's own reason, why.
+func (a *app) stopText(err error, stopped []scanJob, results []scanResult) string {
+	cut := 0
+	for _, r := range results {
+		if r.cut > 0 {
+			cut++
+		}
+	}
+	msg := fmt.Sprintf(ui.T(a.lang, "disc_stopped"), len(stopped), cut)
+	var e *api.Error
+	if errors.As(err, &e) {
+		msg += " " + e.Error() + ": " + a.rateText(e)
+	}
+	return msg
 }
 
 // quotaSummary leaves the reason in --summary-out when a quota stopped the scan, so a CI job
@@ -399,12 +503,12 @@ func (a *app) scanText(results []scanResult) {
 			if r.job.distro != "" {
 				head += "  " + p.Dim("("+r.job.distro+")")
 			}
-			if r.job.notes.Partial() {
+			if r.partial() {
 				head += "  " + p.Dim("("+ui.T(a.lang, "disc_partial")+")")
 			}
 			a.printf("%s\n", p.Bold(head))
 		}
-		for _, n := range a.noteTexts(r.job.notes) {
+		for _, n := range a.resultNotes(r) {
 			a.printf("  %s\n", p.Dim("· "+n))
 		}
 		if r.job.isImage && r.job.distro != "" && len(r.distros) == 0 {
@@ -463,6 +567,13 @@ func resultJSON(r scanResult) map[string]any {
 	}
 	if r.hidden > 0 {
 		out["hidden_unfixed"] = r.hidden
+	}
+	if r.invalid > 0 {
+		out["n_invalid"] = r.invalid
+		out["invalid"] = r.invalidSample
+	}
+	if r.cut > 0 {
+		out["cut_requests"] = r.cut
 	}
 	return out
 }

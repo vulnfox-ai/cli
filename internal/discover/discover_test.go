@@ -164,15 +164,27 @@ func TestWalkDoesNotFollowSymlinks(t *testing.T) {
 }
 
 func TestWalkLimits(t *testing.T) {
-	old := MaxManifests
-	MaxManifests = 2
-	defer func() { MaxManifests = old }()
-	res, err := Walk(tree(t, map[string]string{"a/go.mod": "", "b/go.mod": "", "c/go.mod": ""}))
+	root := tree(t, map[string]string{"a/go.mod": "", "b/go.mod": "", "c/go.mod": "", "d/e/f/go.mod": ""})
+	res, err := WalkWith(root, Options{MaxFiles: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Truncated || len(res.Manifests) != 2 {
-		t.Errorf("truncated %v, %d manifests", res.Truncated, len(res.Manifests))
+	if !res.Truncated || len(res.Manifests) != 2 || res.TruncatedBy != "manifests" || res.Limit != 2 {
+		t.Errorf("truncated %v by %q (%d), %d manifests", res.Truncated, res.TruncatedBy, res.Limit, len(res.Manifests))
+	}
+	res, _ = WalkWith(root, Options{MaxDepth: 2})
+	if !res.Truncated || res.TruncatedBy != "depth" || res.Limit != 2 || len(res.Manifests) != 3 {
+		t.Errorf("depth: truncated %v by %q (%d), %d manifests", res.Truncated, res.TruncatedBy, res.Limit, len(res.Manifests))
+	}
+	res, _ = Walk(root)
+	if res.Truncated || len(res.Manifests) != 4 {
+		t.Errorf("defaults: truncated %v by %q, %d manifests", res.Truncated, res.TruncatedBy, len(res.Manifests))
+	}
+	defer func(n int) { maxEntries = n }(maxEntries)
+	maxEntries = 3
+	res, _ = Walk(root)
+	if !res.Truncated || res.TruncatedBy != "entries" || res.Limit != 3 {
+		t.Errorf("entries: truncated %v by %q (%d)", res.Truncated, res.TruncatedBy, res.Limit)
 	}
 	if _, err := Walk(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Error("missing root accepted")

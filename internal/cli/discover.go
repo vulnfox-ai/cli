@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,11 +38,13 @@ type discovery struct {
 	errors      []fileNote
 	truncated   bool
 	truncatedBy string
+	limit       int // value of the limit that stopped the walk
 	// leftOut are outside the repository by design (.gitignore, nested repositories): listed,
 	// but they do not make the result incomplete.
 	leftOut     []fileNote
 	ignoredDirs int
-	scans       int // requests to /v1/scan, each one a scan of the daily quota
+	scans       int    // requests to /v1/scan, each one a scan of the daily quota
+	stopped     string // why a 429 stopped the run halfway ("" = it was not stopped)
 }
 
 // incomplete reasons: files that hold dependencies that were not checked. "no_deps" is not
@@ -56,11 +59,15 @@ func (d *discovery) notScanned() []fileNote {
 	return out
 }
 
+// truncatedText says which limit stopped the walk and how to raise it.
 func (d *discovery) truncatedText(lang string) string {
-	if d.truncatedBy == "depth" {
-		return fmt.Sprintf(ui.T(lang, "disc_truncated_depth"), discover.MaxDepth)
+	switch d.truncatedBy {
+	case "depth":
+		return fmt.Sprintf(ui.T(lang, "disc_truncated_depth"), d.limit, discover.CeilingDepth)
+	case "entries":
+		return fmt.Sprintf(ui.T(lang, "disc_truncated_entries"), d.limit)
 	}
-	return fmt.Sprintf(ui.T(lang, "disc_truncated"), discover.MaxManifests, discover.MaxEntries)
+	return fmt.Sprintf(ui.T(lang, "disc_truncated"), d.limit, discover.CeilingFiles)
 }
 
 // lockHints say how to create the lockfile a range-only manifest needs (run by the user).
@@ -100,6 +107,39 @@ func (a *app) noteTexts(n discover.Notes) []string {
 	}
 	if n.Unpinned > 0 {
 		out = append(out, fmt.Sprintf(ui.T(a.lang, "note.unpinned"), n.Unpinned))
+	}
+	return out
+}
+
+// resultNotes are the notes of a scanned file: what the parser left out, what the server did
+// not recognize (with the first rejected components) and a quota cut.
+func (a *app) resultNotes(r scanResult) []string {
+	out := a.noteTexts(r.job.notes)
+	if r.cut > 0 {
+		out = append(out, fmt.Sprintf(ui.T(a.lang, "note.cut"), len(r.job.bodies)-r.cut, len(r.job.bodies)))
+	}
+	if r.invalid > 0 {
+		msg := fmt.Sprintf(ui.T(a.lang, "note.invalid"), r.invalid)
+		var shown []string
+		for _, x := range r.invalidSample {
+			if len(shown) == 3 {
+				break
+			}
+			m, _ := x.(map[string]any)
+			c, ok := m["component"].(string)
+			if !ok {
+				b, _ := json.Marshal(m["component"])
+				c = string(b)
+			}
+			shown = append(shown, fmt.Sprintf("%s (%s)", ui.Clean(c), ui.Clean(str(m, "reason"))))
+		}
+		if len(shown) > 0 {
+			msg += ": " + strings.Join(shown, ", ")
+			if more := r.invalid - len(shown); more > 0 {
+				msg += " " + fmt.Sprintf(ui.T(a.lang, "invalid_more"), more)
+			}
+		}
+		out = append(out, msg)
 	}
 	return out
 }
@@ -188,7 +228,7 @@ func (a *app) walk(root string, d *discovery, opt discover.Options) ([]scanJob, 
 	}
 	d.roots = append(d.roots, root)
 	if res.Truncated && !d.truncated {
-		d.truncated, d.truncatedBy = true, res.TruncatedBy
+		d.truncated, d.truncatedBy, d.limit = true, res.TruncatedBy, res.Limit
 	}
 	d.ignoredDirs += res.IgnoredDirs
 	join := func(rel string) string {
@@ -275,7 +315,7 @@ func (a *app) discoveryText(d *discovery, results []scanResult) {
 	}
 	partial := 0
 	for _, r := range results {
-		if r.job.notes.Partial() {
+		if r.partial() {
 			partial++
 		}
 	}
@@ -292,7 +332,7 @@ func (d *discovery) complete(results []scanResult) bool {
 		return false
 	}
 	for _, r := range results {
-		if r.job.notes.Partial() {
+		if r.partial() {
 			return false
 		}
 	}
@@ -306,7 +346,7 @@ func (a *app) discoveryJSON(d *discovery, results []scanResult) error {
 			"file":    r.job.name,
 			"format":  r.job.format,
 			"mode":    r.job.mode,
-			"partial": r.job.notes.Partial(),
+			"partial": r.partial(),
 			"notes": map[string]any{
 				"direct_only": r.job.notes.DirectOnly, "unresolved": r.job.notes.Unresolved,
 				"non_registry": r.job.notes.NonRegistry, "unpinned": r.job.notes.Unpinned,
@@ -330,6 +370,7 @@ func (a *app) discoveryJSON(d *discovery, results []scanResult) error {
 		"left_out":     nonNil(d.leftOut),
 		"ignored_dirs": d.ignoredDirs,
 		"errors":       nonNil(d.errors),
+		"stopped":      d.stopped,
 	})
 }
 
@@ -366,7 +407,7 @@ func writeDiscoverySummary(w io.Writer, d *discovery, results []scanResult, lang
 	if !d.complete(results) {
 		partial := 0
 		for _, r := range results {
-			if r.job.notes.Partial() {
+			if r.partial() {
 				partial++
 			}
 		}
