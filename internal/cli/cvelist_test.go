@@ -188,14 +188,15 @@ func TestCVEListEmpty(t *testing.T) {
 	}
 }
 
-// --kev and --search reuse `vulnfox kev` and `vulnfox search`: same requests, same output.
+// --kev --days and --search reuse `vulnfox kev` and `vulnfox search`: same requests, same
+// output. (--kev alone is the site's KEV page: TestCVEExplorer.)
 func TestCVEListKEVAndSearch(t *testing.T) {
 	f := newFake(t)
 	kev, _, err := run(t, f, nil, "", "kev", "--vendor", "fortinet")
 	if err != nil {
 		t.Fatal(err)
 	}
-	same, _, err := run(t, f, nil, "", "cve", "--list", "--kev", "--vendor", "fortinet")
+	same, _, err := run(t, f, nil, "", "cve", "--list", "--kev", "--days", "7", "--vendor", "fortinet")
 	if err != nil || same != kev || !strings.Contains(same, "CVE-2026-1") {
 		t.Errorf("cve --list --kev differs from kev: %v\n%s\n---\n%s", err, same, kev)
 	}

@@ -16,30 +16,67 @@ import (
 // --kev the KEV page.
 type cveListOpts struct {
 	list, urgent, recent, kev, search bool
+	ransomware                        bool
 	severity                          []string
 	days, n, maxPages                 int
-	vendor                            string
+	vendor, text, month, sortBy       string
+	category, platform                string
 	changed                           func(string) bool
 }
+
+// explorerFlags are the filters of the site's CVE list (/cves/ and /kev/): any of them turns
+// `cve --list` into that list, read from /v1/cves (same rows and order as the page).
+var explorerFlags = []string{"text", "month", "category", "platform", "ransomware", "sort"}
 
 func (o *cveListOpts) flags(c *cobra.Command) {
 	f := c.Flags()
 	f.BoolVar(&o.list, "list", false, "list CVEs (--urgent by default)")
 	f.BoolVar(&o.urgent, "urgent", false, "what to patch first: the site home's ranking (KEV of the last 30 days, critical and high of the last 14)")
 	f.BoolVar(&o.recent, "new", false, "critical and high CVEs published in the last 14 days, hottest first")
-	f.BoolVar(&o.kev, "kev", false, "latest CVEs added to CISA KEV (same as: vulnfox kev)")
+	f.BoolVar(&o.kev, "kev", false, "the site's KEV page: exploited CVEs, by priority like the page (with --days: the KEV catalog by date, like vulnfox kev)")
 	f.BoolVar(&o.search, "search", false, "search CVEs only: the arguments are the words")
-	f.StringSliceVar(&o.severity, "severity", []string{"critical", "high"}, "with --new: critical, high or both")
-	f.IntVar(&o.days, "days", 7, "with --kev: added in the last N days")
-	f.StringVar(&o.vendor, "vendor", "", "with --kev: only this vendor (e.g. fortinet)")
-	f.IntVar(&o.maxPages, "max-pages", defaultMaxPages, "with --kev: stop after N pages of 100 rows (warns if cut)")
-	f.IntVarP(&o.n, "limit", "n", 0, "max rows (default: all for --urgent and --new, 50 for --kev, 10 for --search)")
+	f.StringSliceVar(&o.severity, "severity", []string{"critical", "high"}, "with --new: critical, high or both; in the CVE list: one of critical, high, medium, low, none, unknown")
+	f.IntVar(&o.days, "days", 7, "with --kev: the KEV catalog by date, added in the last N days")
+	f.StringVar(&o.vendor, "vendor", "", "only this vendor (slug or name, e.g. fortinet)")
+	f.IntVar(&o.maxPages, "max-pages", defaultMaxPages, "with --kev --days: stop after N pages of 100 rows (warns if cut)")
+	f.StringVar(&o.text, "text", "", "CVE list: words that must all appear (or an exact CVE ID)")
+	f.StringVar(&o.month, "month", "", "CVE list: published in this month (YYYY-MM); default: the last two months")
+	f.StringVar(&o.category, "category", "", "CVE list: os, network, web, server, browser, firmware or app")
+	f.StringVar(&o.platform, "platform", "", "CVE list: windows, linux, apple, multi, appliance or bmc")
+	f.BoolVar(&o.ransomware, "ransomware", false, "CVE list: only KEV entries used in ransomware")
+	f.StringVar(&o.sortBy, "sort", "score", "CVE list order: score (priority, like the site), date or cvss")
+	f.IntVarP(&o.n, "limit", "n", 0, "max rows (default: all for --urgent and --new, 50 for the CVE list and --kev, 10 for --search)")
 	c.MarkFlagsMutuallyExclusive("urgent", "new", "kev", "search")
 	c.MarkFlagsMutuallyExclusive("list", "search")
 	o.changed = f.Changed
 }
 
-func (o *cveListOpts) listing() bool { return o.list || o.urgent || o.recent || o.kev }
+func (o *cveListOpts) listing() bool {
+	return o.list || o.urgent || o.recent || o.kev || o.explorer()
+}
+
+// explorer is the site's CVE list (/cves/, /kev/): --kev without --days, or any of its filters
+// (--vendor and --severity too, unless they belong to --kev --days or --new).
+func (o *cveListOpts) explorer() bool {
+	if o.urgent || o.recent {
+		return false
+	}
+	if o.kev {
+		return !o.legacyKEV()
+	}
+	for _, fl := range append([]string{"vendor", "severity"}, explorerFlags...) {
+		if o.changed(fl) {
+			return true
+		}
+	}
+	return false
+}
+
+// legacyKEV is `cve --list --kev --days N` (or --max-pages): the KEV catalog by date, exactly
+// `vulnfox kev`, as before v0.6.
+func (o *cveListOpts) legacyKEV() bool {
+	return o.kev && (o.changed("days") || o.changed("max-pages"))
+}
 
 // check rejects a --limit or --max-pages below 1 before any request (0 means "the default" only
 // when the flag is not given).
@@ -66,16 +103,34 @@ func (o *cveListOpts) limit(def int) int {
 var newSeverities = []string{"critical", "high"}
 
 func (a *app) listCVEs(o cveListOpts) error {
-	for _, fl := range []string{"days", "vendor", "max-pages"} {
+	for _, fl := range []string{"days", "max-pages"} {
 		if o.changed(fl) && !o.kev {
 			return fmt.Errorf("--%s only works with --kev", fl)
 		}
 	}
-	if o.changed("severity") && !o.recent {
-		return errors.New("--severity only works with --new")
+	if o.urgent || o.recent {
+		for _, fl := range append([]string{"vendor"}, explorerFlags...) {
+			if o.changed(fl) {
+				return fmt.Errorf("--%s is a filter of the CVE list, not of --urgent or --new", fl)
+			}
+		}
+		if o.changed("severity") && !o.recent {
+			return errors.New("--severity does not filter --urgent")
+		}
 	}
-	if o.kev {
+	if o.legacyKEV() {
+		for _, fl := range explorerFlags {
+			if o.changed(fl) {
+				return fmt.Errorf("--%s does not work with --days (the KEV catalog by date)", fl)
+			}
+		}
+		if o.changed("severity") {
+			return errors.New("--severity does not work with --days (the KEV catalog by date)")
+		}
 		return a.listKEV(o.days, o.limit(50), o.maxPages, o.vendor)
+	}
+	if o.explorer() {
+		return a.exploreCVEs(o)
 	}
 	var sev []string
 	for _, s := range o.severity {
