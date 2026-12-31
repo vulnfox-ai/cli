@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -30,11 +31,17 @@ type fileNote struct {
 
 // discovery collects what a directory walk found besides the scanned jobs.
 type discovery struct {
-	roots     []string
-	found     int // dependency files found (scanned, skipped as empty, or failed)
-	skipped   []fileNote
-	errors    []fileNote
-	truncated bool
+	roots       []string
+	found       int // dependency files found (scanned, skipped as empty, or failed)
+	skipped     []fileNote
+	errors      []fileNote
+	truncated   bool
+	truncatedBy string
+	// leftOut are outside the repository by design (.gitignore, nested repositories): listed,
+	// but they do not make the result incomplete.
+	leftOut     []fileNote
+	ignoredDirs int
+	scans       int // requests to /v1/scan, each one a scan of the daily quota
 }
 
 // incomplete reasons: files that hold dependencies that were not checked. "no_deps" is not
@@ -47,6 +54,13 @@ func (d *discovery) notScanned() []fileNote {
 		}
 	}
 	return out
+}
+
+func (d *discovery) truncatedText(lang string) string {
+	if d.truncatedBy == "depth" {
+		return fmt.Sprintf(ui.T(lang, "disc_truncated_depth"), discover.MaxDepth)
+	}
+	return fmt.Sprintf(ui.T(lang, "disc_truncated"), discover.MaxManifests, discover.MaxEntries)
 }
 
 // lockHints say how to create the lockfile a range-only manifest needs (run by the user).
@@ -120,6 +134,9 @@ func (a *app) manifestJob(name, format string, mode discover.Mode) (*scanJob, st
 	if err != nil {
 		return nil, "", err
 	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, "empty", nil // nothing to send: a clear reason instead of a parse error
+	}
 	parseAs := format
 	if format == discover.LegacyGradleLocks {
 		parseAs = "gradle-lockfile"
@@ -161,13 +178,19 @@ func localFormat(p string) (string, bool) {
 }
 
 // walk finds the dependency files under root and turns them into jobs.
-func (a *app) walk(root string, d *discovery) ([]scanJob, error) {
-	res, err := discover.Walk(root)
+func (a *app) walk(root string, d *discovery, opt discover.Options) ([]scanJob, error) {
+	res, err := discover.WalkWith(root, opt)
 	if err != nil {
 		return nil, err
 	}
+	if res.Repo == "" {
+		fmt.Fprintf(a.env.Stderr, ui.T(a.lang, "disc_no_repo")+"\n", root)
+	}
 	d.roots = append(d.roots, root)
-	d.truncated = d.truncated || res.Truncated
+	if res.Truncated && !d.truncated {
+		d.truncated, d.truncatedBy = true, res.TruncatedBy
+	}
+	d.ignoredDirs += res.IgnoredDirs
 	join := func(rel string) string {
 		if root == "." {
 			return rel
@@ -175,8 +198,12 @@ func (a *app) walk(root string, d *discovery) ([]scanJob, error) {
 		return filepath.ToSlash(filepath.Join(root, filepath.FromSlash(rel)))
 	}
 	for _, s := range res.Skipped {
-		d.skipped = append(d.skipped, fileNote{Path: join(s.Path), Format: s.Format, Reason: s.Reason,
-			Text: a.skipText(s.Reason, s.Format)})
+		n := fileNote{Path: join(s.Path), Format: s.Format, Reason: s.Reason, Text: a.skipText(s.Reason, s.Format)}
+		if discover.Informational(s.Reason) {
+			d.leftOut = append(d.leftOut, n)
+		} else {
+			d.skipped = append(d.skipped, n)
+		}
 	}
 	var jobs []scanJob
 	for _, m := range res.Manifests {
@@ -234,8 +261,17 @@ func (a *app) discoveryText(d *discovery, results []scanResult) {
 			a.printf("  %s  %s\n", ui.Clean(e.Path), ui.Clean(e.Text))
 		}
 	}
+	if len(d.leftOut) > 0 {
+		a.printf("\n%s\n", p.Bold(ui.T(a.lang, "disc_left_out")))
+		for _, s := range d.leftOut {
+			a.printf("  %s  %s\n", ui.Clean(s.Path), p.Dim(s.Text))
+		}
+	}
+	if d.ignoredDirs > 0 {
+		a.printf("\n%s\n", p.Dim(fmt.Sprintf(ui.T(a.lang, "disc_ignored_dirs"), d.ignoredDirs)))
+	}
 	if d.truncated {
-		a.printf("\n%s\n", fmt.Sprintf(ui.T(a.lang, "disc_truncated"), discover.MaxManifests, discover.MaxEntries))
+		a.printf("\n%s\n", d.truncatedText(a.lang))
 	}
 	partial := 0
 	for _, r := range results {
@@ -283,13 +319,17 @@ func (a *app) discoveryJSON(d *discovery, results []scanResult) error {
 		all = append(all, r.findings...)
 	}
 	return a.raw(map[string]any{
-		"roots":     d.roots,
-		"complete":  d.complete(results),
-		"truncated": d.truncated,
-		"counts":    counts(all),
-		"files":     files,
-		"skipped":   nonNil(d.skipped),
-		"errors":    nonNil(d.errors),
+		"roots":        d.roots,
+		"complete":     d.complete(results),
+		"truncated":    d.truncated,
+		"truncated_by": d.truncatedBy,
+		"scans":        d.scans,
+		"counts":       counts(all),
+		"files":        files,
+		"skipped":      nonNil(d.skipped),
+		"left_out":     nonNil(d.leftOut),
+		"ignored_dirs": d.ignoredDirs,
+		"errors":       nonNil(d.errors),
 	})
 }
 
@@ -316,6 +356,12 @@ func writeDiscoverySummary(w io.Writer, d *discovery, results []scanResult, lang
 			fmt.Fprintf(&b, "- %s: %s\n", md(e.Path), md(e.Text))
 		}
 		b.WriteString("\n")
+	}
+	if d.truncated {
+		fmt.Fprintf(&b, "%s\n\n", md(d.truncatedText(lang)))
+	}
+	if d.scans > 1 {
+		fmt.Fprintf(&b, "%s\n\n", md(fmt.Sprintf(ui.T(lang, "scan_quota"), d.scans, batch)))
 	}
 	if !d.complete(results) {
 		partial := 0

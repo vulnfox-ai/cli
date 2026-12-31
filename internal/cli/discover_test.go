@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -257,5 +259,101 @@ func TestScanLegacyGradleLocks(t *testing.T) {
 	}
 	if len(f.bodies) != 1 || len(list(f.lastBody, "components")) != 2 {
 		t.Errorf("requests %d, last %v", len(f.bodies), f.lastBody)
+	}
+}
+
+// Every request to /v1/scan is a scan of the daily quota: the count is shown before sending,
+// --max-scans refuses a bigger run and a terminal asks first.
+func TestScanRepoQuota(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"a/go.mod":            "module a\n\nrequire golang.org/x/text v0.3.0\n",
+		"b/go.mod":            "module b\n\nrequire golang.org/x/text v0.3.0\n",
+		"c/package-lock.json": `{"lockfileVersion":3,"packages":{}}`,
+	})
+	t.Chdir(root)
+	_, errOut, err := run(t, f, env, "", "scan")
+	if err != nil || !strings.Contains(errOut, "This uses 3 scans of your daily quota") {
+		t.Errorf("notice: %v\n%s", err, errOut)
+	}
+	out, _, _ := run(t, f, env, "", "scan", "--json")
+	var doc struct{ Scans int }
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Scans != 3 {
+		t.Errorf("json scans = %d (%v)", doc.Scans, err)
+	}
+	sent := len(f.bodies)
+	_, _, err = run(t, f, env, "", "scan", "--max-scans", "2")
+	if exitCode(err) != 2 || !strings.Contains(err.Error(), "more than --max-scans 2: nothing was sent") || len(f.bodies) != sent {
+		t.Errorf("--max-scans: exit %d %v, %d new requests", exitCode(err), err, len(f.bodies)-sent)
+	}
+
+	// From 10 scans on, a terminal asks; "n" sends nothing, "y" and --yes go on.
+	for i := range 8 {
+		writeTree(t, root, map[string]string{fmt.Sprintf("m%d/go.mod", i): "module m\n\nrequire golang.org/x/text v0.3.0\n"})
+	}
+	tty := func(stdin string, args ...string) (string, error) {
+		var o, e bytes.Buffer
+		vars := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "VULNFOX_API": f.srv.URL + "/v1", "LANG": "en_US.UTF-8", "VULNFOX_KEY": testKey}
+		r := NewRoot(Env{Stdin: strings.NewReader(stdin), Stdout: &o, Stderr: &e, Getenv: func(k string) string { return vars[k] },
+			TTY: true, StdinTTY: true})
+		r.SetArgs(args)
+		err := r.Execute()
+		return e.String(), err
+	}
+	sent = len(f.bodies)
+	errOut, err = tty("n\n", "scan")
+	if exitCode(err) != 2 || !strings.Contains(errOut, "Continue? [y/N]") || len(f.bodies) != sent {
+		t.Errorf("answer n: exit %d %v, %d requests\n%s", exitCode(err), err, len(f.bodies)-sent, errOut)
+	}
+	if _, err := tty("y\n", "scan"); err != nil || len(f.bodies) != sent+11 {
+		t.Errorf("answer y: %v, %d requests", err, len(f.bodies)-sent)
+	}
+	if errOut, err := tty("", "scan", "--yes"); err != nil || strings.Contains(errOut, "Continue?") {
+		t.Errorf("--yes: %v\n%s", err, errOut)
+	}
+}
+
+// Inside a git repository, files .gitignore ignores and nested repositories are left out and
+// listed; they do not make the result incomplete. --include-ignored scans the ignored ones.
+func TestScanRepoGitignore(t *testing.T) {
+	f := newFake(t)
+	env := map[string]string{"VULNFOX_KEY": testKey}
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		".git/HEAD":                  "ref: refs/heads/main\n",
+		".gitignore":                 "dist/\n/legacy/package-lock.json\n",
+		"go.mod":                     "module x\n\nrequire golang.org/x/text v0.3.0\n",
+		"dist/package-lock.json":     `{"lockfileVersion":3,"packages":{}}`,
+		"legacy/package-lock.json":   `{"lockfileVersion":3,"packages":{}}`,
+		"third_party/lib/.git":       "gitdir: ../../.git/modules/lib\n",
+		"third_party/lib/Cargo.lock": "",
+		"empty/yarn.lock":            "\n\n",
+	})
+	t.Chdir(root)
+	out, errOut, err := run(t, f, env, "", "scan")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"Outside the repository (not scanned):", "legacy/package-lock.json  ignored by .gitignore",
+		"third_party/lib  another repository", "1 directories ignored by .gitignore",
+		"Not scanned:", "empty/yarn.lock  empty file", "Incomplete result: 1 scanned (0 partial), 1 not scanned, 0 with errors.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(errOut, "not inside a git repository") {
+		t.Errorf("repository not detected: %s", errOut)
+	}
+	sent := len(f.bodies)
+	if _, _, err := run(t, f, env, "", "scan", "--include-ignored", "--yes"); err != nil || len(f.bodies)-sent != 3 {
+		t.Errorf("--include-ignored: %v, %d requests (want go.mod and both package-lock.json)", err, len(f.bodies)-sent)
+	}
+	// An empty file given by hand fails with the same clear reason.
+	if _, _, err := run(t, f, env, "", "scan", "empty/yarn.lock"); exitCode(err) != 2 || !strings.Contains(err.Error(), "empty file") {
+		t.Errorf("explicit empty file: %v", err)
 	}
 }

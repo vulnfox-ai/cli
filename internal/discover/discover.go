@@ -41,7 +41,8 @@ type Manifest struct {
 }
 
 // Skip is a file or directory that was seen but is not scanned, with a reason code:
-// no_lockfile, unsupported, symlink or unreadable.
+// no_lockfile, unsupported, symlink, unreadable, gitignored (a dependency file git ignores) or
+// nested_repo (a directory with its own .git: another repository, scan it on its own).
 type Skip struct {
 	Path   string
 	Reason string
@@ -54,13 +55,33 @@ type Result struct {
 	Manifests []Manifest
 	Skipped   []Skip
 	Truncated bool
+	// TruncatedBy is the limit that stopped the walk: "entries", "manifests" or "depth".
+	TruncatedBy string
+	// Repo is the root of the git work tree that holds the walk root ("" when there is none:
+	// then nested repositories are walked too, each with its own .gitignore files).
+	Repo string
+	// IgnoredDirs counts directories not entered because .gitignore ignores them.
+	IgnoredDirs int
+}
+
+// Options change how Walk reads the tree.
+type Options struct {
+	// IncludeIgnored scans files that .gitignore ignores, too.
+	IncludeIgnored bool
 }
 
 // Limits of a walk (variables so tests can lower them).
 var (
 	MaxEntries   = 200_000 // directory entries visited
-	MaxManifests = 1_000   // dependency files kept
+	MaxManifests = 200     // dependency files kept (each one is at least one scan of the quota)
+	MaxDepth     = 25      // directory levels below the root
 )
+
+// Informational reports whether a skip reason is outside the scan by design (not part of the
+// repository) rather than a dependency file that could not be checked.
+func Informational(reason string) bool {
+	return reason == "gitignored" || reason == "nested_repo"
+}
 
 // skipDirs are never entered: VCS metadata, installed dependencies, virtual environments,
 // caches and build output that holds copies of manifests.
@@ -193,13 +214,45 @@ func Classify(dir, name string) (format string, mode Mode, ok bool, reason strin
 	return "", 0, false, ""
 }
 
-// Walk finds dependency files under root. Errors reading a directory are recorded as
+// Walk finds dependency files under root with the default options.
+func Walk(root string) (*Result, error) { return WalkWith(root, Options{}) }
+
+// WalkWith finds dependency files under root. Errors reading a directory are recorded as
 // skipped ("unreadable") and the walk goes on; only a missing or unreadable root fails.
-func Walk(root string) (*Result, error) {
+//
+// Inside a git work tree the walk stays in that repository: it applies .gitignore (unless
+// IncludeIgnored) and does not enter nested repositories (submodules, checkouts of other
+// projects), which are listed as skipped.
+func WalkWith(root string, opt Options) (*Result, error) {
 	if _, err := os.Stat(root); err != nil {
 		return nil, err
 	}
 	res := &Result{}
+	// Ignore rules are relative to the repository root; prefix is the walk root's path there.
+	var ign *ignorer
+	prefix := ""
+	if rootAbs, err := filepath.Abs(root); err == nil {
+		if repo := RepoRoot(rootAbs); repo != "" {
+			res.Repo = repo
+			if r, err := filepath.Rel(repo, rootAbs); err == nil && r != "." {
+				prefix = filepath.ToSlash(r)
+			}
+			if !opt.IncludeIgnored {
+				ign = newIgnorer(repo, prefix)
+			}
+		} else if !opt.IncludeIgnored {
+			ign = &ignorer{}
+		}
+	}
+	repoRel := func(rel string) string {
+		if rel == "." {
+			return prefix
+		}
+		if prefix == "" {
+			return rel
+		}
+		return prefix + "/" + rel
+	}
 	locks := map[string]map[string]bool{} // dir -> lock groups present
 	type pending struct{ dir, file, group, format string }
 	var needs []pending
@@ -220,6 +273,7 @@ func Walk(root string) (*Result, error) {
 		entries++
 		if entries > MaxEntries || len(res.Manifests) >= MaxManifests {
 			res.Truncated = true
+			res.TruncatedBy = map[bool]string{true: "entries", false: "manifests"}[entries > MaxEntries]
 			return fs.SkipAll
 		}
 		name := d.Name()
@@ -236,6 +290,22 @@ func Walk(root string) (*Result, error) {
 		if d.IsDir() {
 			if p != root && (skipDirs[name] || isVirtualenv(p)) {
 				return fs.SkipDir
+			}
+			if p != root && strings.Count(rel, "/")+1 > MaxDepth {
+				res.Truncated, res.TruncatedBy = true, "depth"
+				return fs.SkipDir
+			}
+			if p != root && ign.ignored(repoRel(rel), true) {
+				res.IgnoredDirs++
+				return fs.SkipDir
+			}
+			if p != root && res.Repo != "" && isGitDirEntry(p) {
+				res.Skipped = append(res.Skipped, Skip{Path: rel, Reason: "nested_repo"})
+				return fs.SkipDir
+			}
+			if ign != nil {
+				base := repoRel(rel)
+				ign.load(filepath.Join(p, ".gitignore"), base)
 			}
 			if p != root && isLegacyGradleLocks(rel) {
 				if hasLockfiles(p) {
@@ -254,6 +324,13 @@ func Walk(root string) (*Result, error) {
 			return nil
 		}
 		format, mode, ok, reason := Classify(dir, name)
+		if (ok || reason != "") && ign.ignored(repoRel(rel), false) {
+			// Not part of the repository: not scanned, and it does not cover other manifests.
+			if ok || reason == "unsupported" {
+				res.Skipped = append(res.Skipped, Skip{Path: rel, Reason: "gitignored", Format: format})
+			}
+			return nil
+		}
 		if g, found := lockGroup[name]; found {
 			if locks[dir] == nil {
 				locks[dir] = map[string]bool{}
