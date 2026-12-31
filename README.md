@@ -92,6 +92,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
+| `vulnfox today` | What affects you today: your stacks and watchlist by real priority, like «Today» in `/app/` (needs a key) |
 | `vulnfox incident [--hot\|--recent] [--kind X] [--search words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
@@ -143,6 +144,26 @@ vulnfox briefing --subscribe  # where to get it by email (the CLI never subscrib
 The site's home page in one request: a few stories (incidents and CVEs), each explained in two
 sentences, with the CVEs behind them and a link to the full story. Titles and summaries come from
 external sources and AI: in `--json` they are under `untrusted`.
+
+### Today
+
+```sh
+vulnfox today         # what affects your stacks and watchlist today, by real priority
+vulnfox today --json  # the raw GET /v1/today answer
+```
+
+The «Today» panel of `/app/` in the terminal, from the same backend. The header separates the two
+kinds of data, because it matters: **KEV, EPSS and CVSS are today's data**; **installed versions
+and fixes come from each stack's scan** (its date is printed, `DD/MM` in Spanish). If you already
+upgraded, upload the file again with `vulnfox stack upload`. Then: *Act today* (malicious
+packages, KEV, critical or high without authentication and with high EPSS), *This week* by
+package (the safe version that fixes everything that has a fix), the rest as counts, and what
+your watchlist alerted in the last 7 days. If a stack's findings could not be loaded, it says
+*Partial results* first and never shows the rest as clean.
+
+It needs a key (there is no anonymous version: it is about your account). An empty account gets
+how to upload a lockfile or try `vulnfox scan` without saving anything. It does not scan or save
+anything and counts as one request.
 
 ### Scan a repository
 
