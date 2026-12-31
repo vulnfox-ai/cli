@@ -188,14 +188,15 @@ func TestCVEListEmpty(t *testing.T) {
 	}
 }
 
-// --kev and --search reuse `vulnfox kev` and `vulnfox search`: same requests, same output.
+// --kev --days and --search reuse `vulnfox kev` and `vulnfox search`: same requests, same
+// output. (--kev alone is the site's KEV page: TestCVEExplorer.)
 func TestCVEListKEVAndSearch(t *testing.T) {
 	f := newFake(t)
 	kev, _, err := run(t, f, nil, "", "kev", "--vendor", "fortinet")
 	if err != nil {
 		t.Fatal(err)
 	}
-	same, _, err := run(t, f, nil, "", "cve", "--list", "--kev", "--vendor", "fortinet")
+	same, _, err := run(t, f, nil, "", "cve", "--list", "--kev", "--days", "7", "--vendor", "fortinet")
 	if err != nil || same != kev || !strings.Contains(same, "CVE-2026-1") {
 		t.Errorf("cve --list --kev differs from kev: %v\n%s\n---\n%s", err, same, kev)
 	}
@@ -252,5 +253,34 @@ func TestKEVJSONNoMatchesIsEmptyArray(t *testing.T) {
 	out, _, err := runAt(t, base, "kev", "--vendor", "nobody", "--json")
 	if err != nil || !strings.Contains(out, `"items": []`) || !strings.Contains(out, `"total": 0`) {
 		t.Errorf("want items: [], got err=%v\n%s", err, out)
+	}
+}
+
+// The site's search groups ("advisory --search", "news --search") are /v1/search with one kind,
+// like `cve --search`; list filters next to --search are an error, not ignored.
+func TestSearchOneKind(t *testing.T) {
+	f := newFake(t)
+	out, _, err := run(t, f, nil, "", "advisory", "--search", "log4j", "core")
+	if err != nil || !strings.Contains(out, "A-1") || strings.Contains(out, "CVE-2021-44228") {
+		t.Errorf("advisory --search: %v\n%s", err, out)
+	}
+	out, _, err = run(t, f, nil, "", "advisories", "--search", "log4j", "core", "--json")
+	var res map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &res) != nil || res["advisory"] == nil || res["cve"] != nil {
+		t.Errorf("advisory --search --json: %v %s", err, out)
+	}
+	out, _, err = run(t, f, nil, "", "news", "--search", "log4j", "core", "--json")
+	res = nil
+	if err != nil || json.Unmarshal([]byte(out), &res) != nil || res["advisory"] != nil || res["cve"] != nil {
+		t.Errorf("news --search --json: %v %s", err, out)
+	}
+	for _, args := range [][]string{
+		{"advisory", "--search"}, {"news", "--search"},
+		{"advisory", "--search", "x", "--source", "msrc"}, {"news", "--search", "x", "--today"},
+		{"advisory", "x"}, {"news", "x"},
+	} {
+		if _, _, err := run(t, f, nil, "", args...); err == nil {
+			t.Errorf("%v must fail", args)
+		}
 	}
 }

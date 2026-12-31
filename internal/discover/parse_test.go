@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,6 +99,42 @@ func TestParseMalformed(t *testing.T) {
 	}
 	if _, _, err := Parse("nope", nil); err == nil {
 		t.Error("unknown format accepted")
+	}
+}
+
+func TestYarnRegistryTarball(t *testing.T) {
+	cases := map[string]bool{
+		`left-pad@https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz`:          true,
+		`"@s/p@https://registry.yarnpkg.com/@s/p/-/p-2.0.0-rc.1.tgz"`:                true,
+		`left-pad@https://evil.example/left-pad/-/left-pad-1.3.0.tgz`:                false,
+		`left-pad@https://registry.npmjs.org/other/-/other-1.3.0.tgz`:                false,
+		`left-pad@http://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz`:           false,
+		`left-pad@https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz?x=1`:      false,
+		`left-pad@https://registry.npmjs.org/left-pad/-/left-pad-latest.tgz`:         false,
+		`left-pad@https://registry.npmjs.org.evil.example/left-pad/-/left-pad-1.tgz`: false,
+	}
+	for spec, want := range cases {
+		if _, got := yarnName(spec); got != want {
+			t.Errorf("%s: registry=%v, want %v", spec, got, want)
+		}
+	}
+	lock := "\"left-pad@https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz\":\n  version \"1.3.0\"\n" +
+		"\"x@https://example.com/x-1.0.0.tgz\":\n  version \"1.0.0\"\n"
+	purls, n, err := Parse("yarn-lock", []byte(lock))
+	if err != nil || !slices.Equal(purls, []string{"pkg:npm/left-pad@1.3.0"}) || n.NonRegistry != 1 {
+		t.Errorf("got %v %+v %v", purls, n, err)
+	}
+}
+
+func TestYarnTruncated(t *testing.T) {
+	for _, lock := range []string{
+		"lodash@^4:\n  version \"4.17.21\"\nleft-pad@^1:\n",              // entry without a version
+		"lodash@^4:\n  version \"4.17.21\"\n  resolved \"https://regi",   // open quote
+		"lodash@^4:\n  version \"4.17.21\"\n  dependencies:\n    array-", // key without its value
+	} {
+		if _, _, err := Parse("yarn-lock", []byte(lock)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%q: err=%v, want ErrMalformed", lock, err)
+		}
 	}
 }
 

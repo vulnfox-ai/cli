@@ -15,6 +15,8 @@ func init() {
 		"cl.empty_new":    "Ninguna CVE de esa gravedad publicada en los últimos 14 días.",
 		"cl.bad_sev":      "--severity %q: con --new solo hay critical y high (la lista del sitio no tiene otras)",
 		"cl.shown":        "%d de %d CVE (más con --limit)",
+		"cl.empty_list":   "Ninguna CVE con esos filtros.",
+		"cl.col.date":     "FECHA",
 	})
 	add("en", map[string]string{
 		"cl.col.published": "PUBLISHED", "cl.col.why": "WHY",
@@ -24,5 +26,7 @@ func init() {
 		"cl.empty_new":    "No CVE of that severity published in the last 14 days.",
 		"cl.bad_sev":      "--severity %q: --new only has critical and high (the site's list has no others)",
 		"cl.shown":        "%d of %d CVEs (more with --limit)",
+		"cl.empty_list":   "No CVE matches those filters.",
+		"cl.col.date":     "DATE",
 	})
 }

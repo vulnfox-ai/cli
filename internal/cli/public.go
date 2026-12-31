@@ -383,18 +383,24 @@ func matchVendor(it map[string]any, v string) bool {
 }
 
 func (a *app) advisoriesCmd() *cobra.Command {
-	var distros, exploited bool
+	var distros, exploited, search bool
 	var source string
 	var limit, maxPages int
 	c := &cobra.Command{
-		Use:     "advisories",
+		Use:     "advisories [--search <words>]",
 		Aliases: []string{"advisory", "bulletins"},
 		Short:   "Vendor and CERT security advisories (or Linux distros with --distros)",
-		Example: "  vulnfox advisories --exploited\n  vulnfox advisories --source msrc\n  vulnfox advisories --distros",
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Example: "  vulnfox advisories --exploited\n  vulnfox advisories --source msrc\n  vulnfox advisories --distros\n  vulnfox advisory --search fortios",
+		Args:    searchArgs(&search),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if limit < 1 {
 				return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+			}
+			if search {
+				if err := onlySearch(cmd, "list", "distros", "exploited", "source", "max-pages"); err != nil {
+					return err
+				}
+				return a.search(strings.Join(args, " "), []string{"advisory"}, limit)
 			}
 			if maxPages < 1 {
 				return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
@@ -452,10 +458,32 @@ func (a *app) advisoriesCmd() *cobra.Command {
 		},
 	}
 	c.Flags().Bool("list", false, "list the advisories (what the command does anyway, as on the site)")
+	c.Flags().BoolVar(&search, "search", false, "search advisories only: the arguments are the words (like the site's search)")
 	c.Flags().BoolVar(&distros, "distros", false, "Red Hat and SUSE advisories (last 14 days)")
 	c.Flags().BoolVar(&exploited, "exploited", false, "only advisories with exploited CVEs")
 	c.Flags().StringVar(&source, "source", "", "only this source (msrc, cisco, fortinet, redhat, suse…)")
 	c.Flags().IntVarP(&limit, "limit", "n", 30, "max rows")
 	c.Flags().IntVar(&maxPages, "max-pages", defaultMaxPages, "stop after N pages of 100 rows (warns if cut)")
 	return c
+}
+
+// searchArgs is the Args of a list command with --search: words with it, none without.
+func searchArgs(search *bool) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if *search {
+			return cobra.MinimumNArgs(1)(cmd, args)
+		}
+		return cobra.NoArgs(cmd, args)
+	}
+}
+
+// onlySearch rejects the list filters next to --search: /v1/search has none of them, and
+// ignoring one would print results the user did not ask for.
+func onlySearch(cmd *cobra.Command, flags ...string) error {
+	for _, fl := range flags {
+		if cmd.Flags().Changed(fl) {
+			return fmt.Errorf("--%s does not work with --search", fl)
+		}
+	}
+	return nil
 }

@@ -164,15 +164,27 @@ func TestWalkDoesNotFollowSymlinks(t *testing.T) {
 }
 
 func TestWalkLimits(t *testing.T) {
-	old := MaxManifests
-	MaxManifests = 2
-	defer func() { MaxManifests = old }()
-	res, err := Walk(tree(t, map[string]string{"a/go.mod": "", "b/go.mod": "", "c/go.mod": ""}))
+	root := tree(t, map[string]string{"a/go.mod": "", "b/go.mod": "", "c/go.mod": "", "d/e/f/go.mod": ""})
+	res, err := WalkWith(root, Options{MaxFiles: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Truncated || len(res.Manifests) != 2 {
-		t.Errorf("truncated %v, %d manifests", res.Truncated, len(res.Manifests))
+	if !res.Truncated || len(res.Manifests) != 2 || res.TruncatedBy != "manifests" || res.Limit != 2 {
+		t.Errorf("truncated %v by %q (%d), %d manifests", res.Truncated, res.TruncatedBy, res.Limit, len(res.Manifests))
+	}
+	res, _ = WalkWith(root, Options{MaxDepth: 2})
+	if !res.Truncated || res.TruncatedBy != "depth" || res.Limit != 2 || len(res.Manifests) != 3 {
+		t.Errorf("depth: truncated %v by %q (%d), %d manifests", res.Truncated, res.TruncatedBy, res.Limit, len(res.Manifests))
+	}
+	res, _ = Walk(root)
+	if res.Truncated || len(res.Manifests) != 4 {
+		t.Errorf("defaults: truncated %v by %q, %d manifests", res.Truncated, res.TruncatedBy, len(res.Manifests))
+	}
+	defer func(n int) { maxEntries = n }(maxEntries)
+	maxEntries = 3
+	res, _ = Walk(root)
+	if !res.Truncated || res.TruncatedBy != "entries" || res.Limit != 3 {
+		t.Errorf("entries: truncated %v by %q (%d)", res.Truncated, res.TruncatedBy, res.Limit)
 	}
 	if _, err := Walk(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Error("missing root accepted")
@@ -181,17 +193,67 @@ func TestWalkLimits(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	cases := map[[2]string]string{
-		{".", "requirements-dev.txt"}:        "requirements",
-		{"requirements", "base.txt"}:         "requirements",
-		{".", "notes.txt"}:                   "",
-		{".", "app.spdx.json"}:               "spdx",
-		{".", "npm-shrinkwrap.json"}:         "package-lock",
-		{".", "buildscript-gradle.lockfile"}: "gradle-lockfile",
+		{".", "requirements-dev.txt"}:                                "requirements",
+		{"requirements", "base.txt"}:                                 "requirements",
+		{".", "notes.txt"}:                                           "",
+		{".", "app.spdx.json"}:                                       "spdx",
+		{".", "npm-shrinkwrap.json"}:                                 "package-lock",
+		{".", "buildscript-gradle.lockfile"}:                         "gradle-lockfile",
+		{".", "settings-gradle.lockfile"}:                            "gradle-lockfile",
+		{"app/gradle/dependency-locks", "compileClasspath.lockfile"}: "gradle-lockfile",
+		{"gradle/dependency-locks", "runtimeClasspath.lockfile"}:     "gradle-lockfile",
+		{"app/locks", "compileClasspath.lockfile"}:                   "",
 	}
 	for in, want := range cases {
 		f, _, ok, _ := Classify(in[0], in[1])
 		if (want != "") != ok || (ok && f != want) {
 			t.Errorf("Classify(%q) = %q %v, want %q", in, f, ok, want)
 		}
+	}
+}
+
+// Gradle 4.8 to 5.x locked per configuration under gradle/dependency-locks: the directory is
+// one manifest, it covers the build file of its project, and an empty one is not a manifest.
+func TestWalkLegacyGradleLocks(t *testing.T) {
+	res, err := Walk(tree(t, map[string]string{
+		"app/build.gradle": "",
+		"app/gradle/dependency-locks/compileClasspath.lockfile": "a:b:1\n",
+		"app/gradle/dependency-locks/runtimeClasspath.lockfile": "a:b:1\nc:d:2\n",
+		"app/gradle/dependency-locks/notes.txt":                 "",
+		"lib/build.gradle.kts":                                  "",
+		"lib/gradle/dependency-locks/README":                    "",
+		"plugins/settings-gradle.lockfile":                      "x:y:3=classpath\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"app/gradle/dependency-locks gradle-legacy-locks local",
+		"plugins/settings-gradle.lockfile gradle-lockfile local",
+	}
+	if got := paths(res.Manifests); !slices.Equal(got, want) {
+		t.Errorf("manifests %q, want %q", got, want)
+	}
+	if got := skips(res.Skipped); !slices.Equal(got, []string{"lib/build.gradle.kts no_lockfile"}) {
+		t.Errorf("skipped %q", got)
+	}
+}
+
+func TestReadLegacyLocks(t *testing.T) {
+	root := tree(t, map[string]string{
+		"gradle/dependency-locks/a.lockfile": "a:b:1",
+		"gradle/dependency-locks/b.lockfile": "c:d:2\n",
+	})
+	dir := filepath.Join(root, "gradle", "dependency-locks")
+	data, err := ReadLegacyLocks(dir, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	purls, _, err := Parse("gradle-lockfile", data)
+	if err != nil || !slices.Equal(purls, []string{"pkg:maven/a/b@1", "pkg:maven/c/d@2"}) {
+		t.Errorf("purls %v, err %v", purls, err)
+	}
+	if _, err := ReadLegacyLocks(dir, 8); err != ErrTooLarge {
+		t.Errorf("size limit: %v", err)
 	}
 }

@@ -14,7 +14,7 @@ import (
 // newsCmd is the site's News page: what security media publish, newest first, with the CVEs each
 // story mentions. /v1/news is the same list (30 days), paginated.
 func (a *app) newsCmd() *cobra.Command {
-	var listFlag, today, withCVEs bool
+	var listFlag, today, withCVEs, search bool
 	var days, limit, maxPages int
 	var cve string
 	c := &cobra.Command{
@@ -22,14 +22,20 @@ func (a *app) newsCmd() *cobra.Command {
 		Short: "Security news from the media VulnFox follows, with the CVEs each story mentions",
 		Long: "Security news from the media VulnFox follows (English and Spanish), newest first, like the site's News page.\n\n" +
 			"Titles, summaries and links belong to each outlet: in --json they are under \"untrusted\".",
-		Example: "  vulnfox news --list --today\n  vulnfox news --with-cves --days 7\n  vulnfox news --cve CVE-2021-44228",
-		Args:    cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Example: "  vulnfox news --list --today\n  vulnfox news --with-cves --days 7\n  vulnfox news --cve CVE-2021-44228\n  vulnfox news --search ransomware",
+		Args:    searchArgs(&search),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if days < 0 {
 				return errors.New("--days must be 0 or more")
 			}
 			if limit < 1 {
 				return fmt.Errorf("--limit must be 1 or more, not %d", limit)
+			}
+			if search {
+				if err := onlySearch(cmd, "list", "today", "days", "with-cves", "cve", "max-pages"); err != nil {
+					return err
+				}
+				return a.search(strings.Join(args, " "), []string{"news"}, limit)
 			}
 			if maxPages < 1 {
 				return fmt.Errorf("--max-pages must be 1 or more, not %d", maxPages)
@@ -54,6 +60,7 @@ func (a *app) newsCmd() *cobra.Command {
 	f.IntVar(&days, "days", 0, "only the last N days (default: all, the API keeps 30)")
 	f.BoolVar(&withCVEs, "with-cves", false, "only stories that mention a CVE (the site's \"With CVEs\")")
 	f.StringVar(&cve, "cve", "", "only stories that mention this CVE")
+	f.BoolVar(&search, "search", false, "search news only: the arguments are the words (like the site's search)")
 	f.IntVarP(&limit, "limit", "n", 30, "max rows")
 	f.IntVar(&maxPages, "max-pages", defaultMaxPages, "stop after N pages of 100 rows (warns if cut)")
 	c.MarkFlagsMutuallyExclusive("today", "days")

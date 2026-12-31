@@ -33,6 +33,8 @@ type Env struct {
 	// TTY reports whether Stdout is a terminal (colors, width) and Width its columns.
 	TTY   bool
 	Width int
+	// StdinTTY reports whether Stdin is a terminal (a person can answer a question).
+	StdinTTY bool
 	// ReadSecret reads a line without echo (nil = read Stdin as is).
 	ReadSecret func() (string, error)
 	// Catalog builds an image inventory (nil = Syft, image.Catalog).
@@ -49,6 +51,7 @@ func OSEnv() Env {
 		}
 	}
 	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
+		e.StdinTTY = true
 		e.ReadSecret = func() (string, error) {
 			b, err := term.ReadPassword(fd)
 			fmt.Fprintln(os.Stderr)

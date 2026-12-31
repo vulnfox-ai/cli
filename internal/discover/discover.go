@@ -7,6 +7,7 @@
 package discover
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path"
@@ -40,7 +41,8 @@ type Manifest struct {
 }
 
 // Skip is a file or directory that was seen but is not scanned, with a reason code:
-// no_lockfile, unsupported, symlink or unreadable.
+// no_lockfile, unsupported, symlink, unreadable, gitignored (a dependency file git ignores) or
+// nested_repo (a directory with its own .git: another repository, scan it on its own).
 type Skip struct {
 	Path   string
 	Reason string
@@ -53,13 +55,46 @@ type Result struct {
 	Manifests []Manifest
 	Skipped   []Skip
 	Truncated bool
+	// TruncatedBy is the limit that stopped the walk: "entries", "manifests" or "depth", and
+	// Limit its value in this walk (the default or the one passed in Options).
+	TruncatedBy string
+	Limit       int
+	// Repo is the root of the git work tree that holds the walk root ("" when there is none:
+	// then nested repositories are walked too, each with its own .gitignore files).
+	Repo string
+	// IgnoredDirs counts directories not entered because .gitignore ignores them.
+	IgnoredDirs int
 }
 
-// Limits of a walk (variables so tests can lower them).
-var (
-	MaxEntries   = 200_000 // directory entries visited
-	MaxManifests = 1_000   // dependency files kept
+// Options change how Walk reads the tree.
+type Options struct {
+	// IncludeIgnored scans files that .gitignore ignores, too.
+	IncludeIgnored bool
+	// MaxDepth and MaxFiles replace DefaultMaxDepth and DefaultMaxFiles (0 = the default).
+	// Callers check them against CeilingDepth and CeilingFiles.
+	MaxDepth int
+	MaxFiles int
+}
+
+// Limits of a repository scan, all in one place. A walk that reaches one says which one and
+// how to raise it; it is never reported as complete.
+const (
+	DefaultMaxDepth = 25      // directory levels below the root (--max-depth)
+	DefaultMaxFiles = 200     // dependency files kept, each at least one scan of the quota (--max-files)
+	MaxEntries      = 200_000 // directory entries visited; fixed, it bounds the time of a walk
+	ConfirmScans    = 10      // scans of the quota a run may use before asking, in a terminal (--yes)
+	CeilingDepth    = 100     // highest --max-depth
+	CeilingFiles    = 1000    // highest --max-files
 )
+
+// maxEntries is MaxEntries, lowered by tests.
+var maxEntries = MaxEntries
+
+// Informational reports whether a skip reason is outside the scan by design (not part of the
+// repository) rather than a dependency file that could not be checked.
+func Informational(reason string) bool {
+	return reason == "gitignored" || reason == "nested_repo"
+}
 
 // skipDirs are never entered: VCS metadata, installed dependencies, virtual environments,
 // caches and build output that holds copies of manifests.
@@ -88,6 +123,7 @@ var localNames = map[string]string{
 	"pom.xml":                     "pom",
 	"gradle.lockfile":             "gradle-lockfile",
 	"buildscript-gradle.lockfile": "gradle-lockfile",
+	"settings-gradle.lockfile":    "gradle-lockfile",
 	"yarn.lock":                   "yarn-lock",
 	"pnpm-lock.yaml":              "pnpm-lock",
 	"uv.lock":                     "uv-lock",
@@ -115,11 +151,22 @@ var needsLock = map[string]string{
 var lockGroup = map[string]string{
 	"package-lock.json": "node", "npm-shrinkwrap.json": "node", "yarn.lock": "node", "pnpm-lock.yaml": "node",
 	"poetry.lock": "python", "uv.lock": "python", "Pipfile.lock": "python",
-	"gradle.lockfile": "gradle",
+	"gradle.lockfile": "gradle", // buildscript- and settings- lockfiles lock plugins, not the build's dependencies
 	"Cargo.lock":      "cargo", "Gemfile.lock": "ruby", "composer.lock": "php",
 }
 
 var sameDirOnly = map[string]bool{"gradle": true, "pipfile": true}
+
+// LegacyGradleLocks is the format of a gradle/dependency-locks directory (Gradle 4.8 to 5.x
+// wrote one <configuration>.lockfile per configuration there; Gradle 6+ writes gradle.lockfile).
+// The directory is one manifest: its files repeat most coordinates, and checking them one by one
+// would cost one scan per configuration.
+const LegacyGradleLocks = "gradle-legacy-locks"
+
+// isLegacyGradleLocks reports a gradle/dependency-locks directory (rel path, forward slashes).
+func isLegacyGradleLocks(rel string) bool {
+	return path.Base(rel) == "dependency-locks" && path.Base(path.Dir(rel)) == "gradle"
+}
 
 // Recognized but not supported yet.
 var unsupportedNames = map[string]string{
@@ -151,6 +198,9 @@ func Classify(dir, name string) (format string, mode Mode, ok bool, reason strin
 		return f, Local, true, ""
 	}
 	lower := strings.ToLower(name)
+	if strings.HasSuffix(name, ".lockfile") && isLegacyGradleLocks(dir) {
+		return "gradle-lockfile", Local, true, "" // one file of a legacy lock directory, given by hand
+	}
 	if strings.HasSuffix(lower, ".txt") && (strings.HasPrefix(lower, "requirements") || path.Base(dir) == "requirements") {
 		return "requirements", Upload, true, ""
 	}
@@ -177,13 +227,52 @@ func Classify(dir, name string) (format string, mode Mode, ok bool, reason strin
 	return "", 0, false, ""
 }
 
-// Walk finds dependency files under root. Errors reading a directory are recorded as
+// Walk finds dependency files under root with the default options.
+func Walk(root string) (*Result, error) { return WalkWith(root, Options{}) }
+
+// WalkWith finds dependency files under root. Errors reading a directory are recorded as
 // skipped ("unreadable") and the walk goes on; only a missing or unreadable root fails.
-func Walk(root string) (*Result, error) {
+//
+// Inside a git work tree the walk stays in that repository: it applies .gitignore (unless
+// IncludeIgnored) and does not enter nested repositories (submodules, checkouts of other
+// projects), which are listed as skipped.
+func WalkWith(root string, opt Options) (*Result, error) {
 	if _, err := os.Stat(root); err != nil {
 		return nil, err
 	}
 	res := &Result{}
+	maxDepth, maxFiles := DefaultMaxDepth, DefaultMaxFiles
+	if opt.MaxDepth > 0 {
+		maxDepth = opt.MaxDepth
+	}
+	if opt.MaxFiles > 0 {
+		maxFiles = opt.MaxFiles
+	}
+	// Ignore rules are relative to the repository root; prefix is the walk root's path there.
+	var ign *ignorer
+	prefix := ""
+	if rootAbs, err := filepath.Abs(root); err == nil {
+		if repo := RepoRoot(rootAbs); repo != "" {
+			res.Repo = repo
+			if r, err := filepath.Rel(repo, rootAbs); err == nil && r != "." {
+				prefix = filepath.ToSlash(r)
+			}
+			if !opt.IncludeIgnored {
+				ign = newIgnorer(repo, prefix)
+			}
+		} else if !opt.IncludeIgnored {
+			ign = &ignorer{}
+		}
+	}
+	repoRel := func(rel string) string {
+		if rel == "." {
+			return prefix
+		}
+		if prefix == "" {
+			return rel
+		}
+		return prefix + "/" + rel
+	}
 	locks := map[string]map[string]bool{} // dir -> lock groups present
 	type pending struct{ dir, file, group, format string }
 	var needs []pending
@@ -202,8 +291,12 @@ func Walk(root string) (*Result, error) {
 			return nil
 		}
 		entries++
-		if entries > MaxEntries || len(res.Manifests) >= MaxManifests {
-			res.Truncated = true
+		if entries > maxEntries {
+			res.Truncated, res.TruncatedBy, res.Limit = true, "entries", maxEntries
+			return fs.SkipAll
+		}
+		if len(res.Manifests) >= maxFiles {
+			res.Truncated, res.TruncatedBy, res.Limit = true, "manifests", maxFiles
 			return fs.SkipAll
 		}
 		name := d.Name()
@@ -221,12 +314,46 @@ func Walk(root string) (*Result, error) {
 			if p != root && (skipDirs[name] || isVirtualenv(p)) {
 				return fs.SkipDir
 			}
+			if p != root && strings.Count(rel, "/")+1 > maxDepth {
+				res.Truncated, res.TruncatedBy, res.Limit = true, "depth", maxDepth
+				return fs.SkipDir
+			}
+			if p != root && ign.ignored(repoRel(rel), true) {
+				res.IgnoredDirs++
+				return fs.SkipDir
+			}
+			if p != root && res.Repo != "" && isGitDirEntry(p) {
+				res.Skipped = append(res.Skipped, Skip{Path: rel, Reason: "nested_repo"})
+				return fs.SkipDir
+			}
+			if ign != nil {
+				base := repoRel(rel)
+				ign.load(filepath.Join(p, ".gitignore"), base)
+			}
+			if p != root && isLegacyGradleLocks(rel) {
+				if hasLockfiles(p) {
+					project := path.Dir(path.Dir(rel))
+					if locks[project] == nil {
+						locks[project] = map[string]bool{}
+					}
+					locks[project]["gradle"] = true
+					res.Manifests = append(res.Manifests, Manifest{Path: rel, Format: LegacyGradleLocks, Mode: Local})
+				}
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
 		format, mode, ok, reason := Classify(dir, name)
+		if (ok || reason != "") && ign.ignored(repoRel(rel), false) {
+			// Not part of the repository: not scanned, and it does not cover other manifests.
+			if ok || reason == "unsupported" {
+				res.Skipped = append(res.Skipped, Skip{Path: rel, Reason: "gitignored", Format: format})
+			}
+			return nil
+		}
 		if g, found := lockGroup[name]; found {
 			if locks[dir] == nil {
 				locks[dir] = map[string]bool{}
@@ -277,6 +404,58 @@ func covered(locks map[string]map[string]bool, dir, group string) bool {
 		dir = path.Dir(dir)
 	}
 }
+
+// hasLockfiles reports a directory with at least one regular *.lockfile.
+func hasLockfiles(dir string) bool {
+	files, _ := LegacyLockfiles(dir)
+	return len(files) > 0
+}
+
+// MaxLegacyLockfiles caps the files read from one gradle/dependency-locks directory.
+var MaxLegacyLockfiles = 200
+
+// LegacyLockfiles lists the regular *.lockfile files of a gradle/dependency-locks directory,
+// sorted (symbolic links are not followed).
+func LegacyLockfiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".lockfile") {
+			out = append(out, filepath.Join(dir, e.Name()))
+			if len(out) >= MaxLegacyLockfiles {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// ReadLegacyLocks reads the lockfiles of a gradle/dependency-locks directory as one Gradle
+// lockfile, up to maxBytes in total.
+func ReadLegacyLocks(dir string, maxBytes int64) ([]byte, error) {
+	files, err := LegacyLockfiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(out)+len(b)+1) > maxBytes {
+			return nil, ErrTooLarge
+		}
+		out = append(append(out, b...), '\n')
+	}
+	return out, nil
+}
+
+// ErrTooLarge is returned when a dependency file is over the API's size limit.
+var ErrTooLarge = errors.New("too_large")
 
 // isVirtualenv reports a Python virtual environment with any name (it has pyvenv.cfg).
 func isVirtualenv(dir string) bool {

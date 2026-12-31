@@ -11,6 +11,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/BurntSushi/toml"
+	"go.yaml.in/yaml/v3"
 )
 
 // Notes say how complete a parse is. Anything above zero makes the file "partial".
@@ -216,6 +219,9 @@ func yarnName(spec string) (string, bool) {
 	}
 	i += min(1, len(spec))
 	name, rest := spec[:i], spec[i+1:]
+	if registryTarball(name, rest) {
+		return name, true
+	}
 	for _, local := range []string{"workspace:", "link:", "portal:", "file:", "exec:", "git", "http:", "https:", "github:"} {
 		if strings.HasPrefix(rest, local) || strings.Contains(rest, "#") {
 			return name, false
@@ -229,8 +235,44 @@ func yarnName(spec string) (string, bool) {
 	return name, true
 }
 
+// registryTarball reports whether a yarn spec points at the npm registry's own tarball of the
+// same package ("left-pad@https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"). That is
+// the registry package (pnpm locks it as left-pad@1.3.0); any other URL is not checked.
+func registryTarball(name, rest string) bool {
+	u, err := url.Parse(rest)
+	if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Host != "registry.npmjs.org" && u.Host != "registry.yarnpkg.com" {
+		return false
+	}
+	pkg, file, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/-/")
+	if !ok || pkg != name || strings.Contains(file, "/") {
+		return false
+	}
+	base := name[strings.LastIndex(name, "/")+1:]
+	ver, ok := strings.CutSuffix(strings.TrimPrefix(file, base+"-"), ".tgz")
+	return ok && strings.HasPrefix(file, base+"-") && plainVersion.MatchString(ver)
+}
+
+// yamlMapping reports whether data is one well-formed YAML mapping. Berry yarn.lock and
+// pnpm-lock.yaml are YAML: the line readers below are fast but lenient, so a garbled file is
+// refused here instead of being half read.
+func yamlMapping(data []byte) bool {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return false
+	}
+	return len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode
+}
+
+var berryMetadata = regexp.MustCompile(`(?m)^"?__metadata"?:`)
+
 func parseYarn(data []byte) ([]string, Notes, error) {
 	var n Notes
+	if berryMetadata.Match(data) && !yamlMapping(data) {
+		return nil, n, ErrMalformed
+	}
 	var out []string
 	name, registry, inEntry, sawEntry := "", false, false, false
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -240,11 +282,19 @@ func parseYarn(data []byte) ([]string, Notes, error) {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
+		// Every entry has a version and every quote is closed: a file cut in the middle of
+		// an entry or a line is refused, not read up to the cut.
+		if strings.Count(line, `"`)%2 == 1 {
+			return nil, n, ErrMalformed
+		}
+		if f := strings.TrimSpace(line); line[0] == ' ' && !strings.Contains(f, " ") && !strings.HasSuffix(f, ":") {
+			return nil, n, ErrMalformed // a field is "key value", "key: value" or "key:"
+		}
 		if !strings.HasPrefix(line, " ") {
-			inEntry = strings.HasSuffix(line, ":")
-			if !inEntry {
+			if inEntry || !strings.HasSuffix(line, ":") {
 				return nil, n, ErrMalformed
 			}
+			inEntry = true
 			head := strings.TrimSuffix(line, ":")
 			if strings.Trim(head, `"`) == "__metadata" {
 				inEntry = false
@@ -283,6 +333,9 @@ func parseYarn(data []byte) ([]string, Notes, error) {
 	if err := sc.Err(); err != nil {
 		return nil, n, err
 	}
+	if inEntry {
+		return nil, n, ErrMalformed
+	}
 	if !sawEntry && len(bytes.TrimSpace(data)) > 0 && !bytes.Contains(data, []byte("__metadata")) {
 		return nil, n, ErrMalformed
 	}
@@ -296,7 +349,7 @@ var pnpmVersion = regexp.MustCompile(`(?m)^lockfileVersion:\s*['"]?(\d+)`)
 func parsePnpm(data []byte) ([]string, Notes, error) {
 	var n Notes
 	m := pnpmVersion.FindSubmatch(data)
-	if m == nil {
+	if m == nil || !yamlMapping(data) {
 		return nil, n, ErrMalformed
 	}
 	v5 := string(m[1]) == "5" || len(m[1]) == 1 && m[1][0] < '5'
@@ -353,76 +406,57 @@ func parsePnpm(data []byte) ([]string, Notes, error) {
 
 // --- uv.lock ---------------------------------------------------------------------------------
 
+type uvLock struct {
+	Version int `toml:"version"`
+	Package []struct {
+		Name    string         `toml:"name"`
+		Version string         `toml:"version"`
+		Source  map[string]any `toml:"source"`
+	} `toml:"package"`
+}
+
+// parseUv reads uv.lock as TOML (a broken file fails instead of being half read). Every
+// resolved package is listed, transitive ones included. Packages from a registry are checked;
+// the project itself and local members (editable, virtual, directory, path) are not
+// dependencies to report; git and URL sources cannot be checked by name and version.
 func parseUv(data []byte) ([]string, Notes, error) {
 	var n Notes
+	var lock uvLock
+	if err := toml.Unmarshal(data, &lock); err != nil || lock.Version < 1 {
+		return nil, n, ErrMalformed
+	}
 	var out []string
-	type pkg struct{ name, version, source string }
-	var cur *pkg
-	top := false
-	flush := func() {
-		if cur == nil || cur.name == "" {
-			return
+	for _, p := range lock.Package {
+		if p.Name == "" {
+			return nil, n, ErrMalformed
 		}
 		switch {
-		case cur.source == "" || strings.Contains(cur.source, "registry"):
-			if plainVersion.MatchString(cur.version) {
-				out = append(out, pypiPURL(cur.name, cur.version))
+		case p.Source == nil || p.Source["registry"] != nil:
+			if plainVersion.MatchString(p.Version) {
+				out = append(out, pypiPURL(p.Name, p.Version))
 			} else {
 				n.Unresolved++
 			}
-		case strings.Contains(cur.source, "editable") || strings.Contains(cur.source, "virtual") ||
-			strings.Contains(cur.source, "directory") || strings.Contains(cur.source, "path"):
-			// the project itself or a local member: nothing to check
+		case p.Source["git"] != nil || p.Source["url"] != nil:
+			n.NonRegistry++
 		default:
-			n.NonRegistry++ // git or url
+			// editable, virtual, directory or path: the project itself or a local member
 		}
-	}
-	seen := false
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			if line == "[[package]]" {
-				flush()
-				cur, top, seen = &pkg{}, true, true
-			} else {
-				top = false
-			}
-			continue
-		}
-		if !top || cur == nil {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-		switch k {
-		case "name":
-			cur.name = strings.Trim(v, `"`)
-		case "version":
-			cur.version = strings.Trim(v, `"`)
-		case "source":
-			cur.source = v
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, n, err
-	}
-	flush()
-	if !seen && !bytes.Contains(data, []byte("version = ")) {
-		return nil, n, ErrMalformed
 	}
 	return out, n, nil
 }
 
 // --- Pipfile.lock ----------------------------------------------------------------------------
 
+type pipfileEntry struct {
+	Version  string `json:"version"`
+	Path     string `json:"path"`
+	Editable bool   `json:"editable"`
+}
+
+// parsePipfileLock reads both sections of Pipfile.lock (it lists the whole resolved tree).
+// Local paths and editable installs are the project or its members, like in uv.lock; git and
+// file URLs have no version to check.
 func parsePipfileLock(data []byte) ([]string, Notes, error) {
 	var n Notes
 	var doc map[string]json.RawMessage
@@ -434,9 +468,7 @@ func parsePipfileLock(data []byte) ([]string, Notes, error) {
 	}
 	var out []string
 	for _, section := range []string{"default", "develop"} {
-		var pkgs map[string]struct {
-			Version string `json:"version"`
-		}
+		var pkgs map[string]pipfileEntry
 		if raw, ok := doc[section]; ok {
 			if err := json.Unmarshal(raw, &pkgs); err != nil {
 				return nil, n, ErrMalformed
@@ -444,11 +476,14 @@ func parsePipfileLock(data []byte) ([]string, Notes, error) {
 		}
 		for name, p := range pkgs {
 			v := strings.TrimPrefix(p.Version, "==")
-			if !plainVersion.MatchString(v) {
-				n.NonRegistry++ // git, path or editable entries have no version
-				continue
+			switch {
+			case plainVersion.MatchString(v):
+				out = append(out, pypiPURL(name, v))
+			case p.Version == "" && (p.Path != "" || p.Editable):
+				// local member: nothing to check
+			default:
+				n.NonRegistry++ // git or file URL
 			}
-			out = append(out, pypiPURL(name, v))
 		}
 	}
 	return out, n, nil

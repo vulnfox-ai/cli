@@ -64,12 +64,18 @@ upload`, the GitHub action, the MCP `check_stack` tool and the web app. When it 
 answers `429` and the CLI:
 
 - stops at that request and does not retry: trying again before the reset fails the same way;
+- if files were already scanned in the same run (a repository scan, or a file of more than 5,000
+  packages), shows their findings, lists the rest under **Not scanned** ("the server stopped on a
+  quota") and says how many were left out. Those findings were already charged: they are not
+  thrown away;
 - prints the quota size and when it resets (00:00 UTC, from `Retry-After`), for example:
   `daily scan quota of the account reached: 50 per day, shared by all its keys (…). It resets at
   2026-12-22 00:00 UTC (in 3 h 05 min). Not retried automatically: run it again then.`;
-- exits with code `2` (an error, never `1`), prints nothing on stdout with `--json` and writes no
-  SARIF, so a spent quota never looks like a clean scan; with `--summary-out` the reason goes to
-  the job summary.
+- exits with code `2` (an error, never `1`, even with no findings) and writes no SARIF: a partial
+  upload to code scanning would close the alerts of the files it did not scan. With `--json`, stdout
+  is empty when nothing was scanned; otherwise it holds the partial result, the files with reason
+  `quota` and `stopped` (the server's reason). With `--summary-out` the reason goes to the job
+  summary.
 
 A spent request limit (`60 per minute`, `5000 per day`) is reported the same way with its wait.
 
@@ -80,9 +86,9 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox search <text>` | Search CVEs, advisories, incidents and news |
 | `vulnfox briefing [--today\|--week]` | The site's security briefing: the stories of the day or the week |
 | `vulnfox cve <id>` | A CVE: severity, EPSS, KEV, fixed versions and what to do |
-| `vulnfox cve --list [--urgent\|--new\|--kev]` | CVE lists like the site: what to patch first, new critical and high, KEV; `cve --search <words>` searches CVEs only |
+| `vulnfox cve --list [--urgent\|--new\|--kev\|--sort score]` | CVE lists like the site: what to patch first, new critical and high, the KEV page and the CVE explorer with its filters; `cve --search <words>` searches CVEs only |
 | `vulnfox kev [--days 7] [--vendor X]` | Latest CVEs added to CISA KEV |
-| `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories |
+| `vulnfox advisories [--exploited] [--source msrc] [--distros]` | Vendor, CERT and distro advisories; `advisory --search <words>` searches advisories only |
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
@@ -90,7 +96,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
 | `vulnfox webhook [add\|rm\|test\|rotate\|deliveries\|verify]` | Signed webhooks that receive your alerts as JSON |
-| `vulnfox news [--today] [--with-cves] [--cve <id>]` | Security news with the CVEs each story mentions, like the site's News page |
+| `vulnfox news [--today] [--with-cves] [--cve <id>]` | Security news with the CVEs each story mentions, like the site's News page; `news --search <words>` searches news only |
 | `vulnfox mcp serve` | MCP server over stdio for AI agents |
 | `vulnfox status` | At a glance: days without a critical CVE, exploited and new critical CVEs |
 | `vulnfox legal [--privacy\|--terms]` | Where to read the privacy policy and the terms of use |
@@ -151,11 +157,11 @@ directory and checks each one. Paths in the output are relative to where you ran
 
 | Ecosystem | Files | How |
 |---|---|---|
-| Java | `pom.xml`, `gradle.lockfile` | read locally, package URLs sent |
+| Java | `pom.xml`, `gradle.lockfile`, `settings-gradle.lockfile`, `gradle/dependency-locks/` (Gradle 4.8–5, checked as one file) | read locally, package URLs sent |
 | Python | `requirements*.txt`, `poetry.lock` | file sent |
 | Python | `uv.lock`, `Pipfile.lock` | read locally, package URLs sent |
 | Node | `package-lock.json`, `npm-shrinkwrap.json` | file sent |
-| Node | `yarn.lock` (v1 and Berry), `pnpm-lock.yaml` (v5–v9) | read locally, package URLs sent |
+| Node | `yarn.lock` (v1 and Berry), `pnpm-lock.yaml` (v5–v9) | read locally, package URLs sent (a cut or garbled lockfile is refused, not half read) |
 | Go | `go.mod` | file sent |
 | Others | `Cargo.lock`, `Gemfile.lock`, `composer.lock`, `bom.json`, `*.cdx.json`, `*.spdx.json` | file sent |
 
@@ -165,12 +171,35 @@ repository, and nothing from the project is run (no Maven, Gradle, npm or pip). 
 - skips installed dependencies and caches (`node_modules`, `vendor`, `.venv` and any virtualenv,
   `site-packages`, `.gradle`, `.m2`, `target`, `.terraform`, …) and VCS data (`.git`, `.hg`, …);
 - never follows symbolic links, so it cannot leave the directory you gave it;
-- stops after 200,000 entries or 1,000 dependency files and says so.
+- inside a git repository, applies `.gitignore` (every level, plus `.git/info/exclude`; not the
+  global `core.excludesFile`) and does not enter nested repositories such as submodules: ignored
+  dependency files and nested repositories are listed under **Outside the repository** and do not
+  make the result incomplete. `--include-ignored` scans ignored files too; scan a nested
+  repository with `vulnfox scan <dir>`. Outside a git repository it walks everything (each
+  directory's `.gitignore` still applies) and says so;
+- stops after 25 directory levels (`--max-depth N`, up to 100), 200 dependency files
+  (`--max-files N`, up to 1000; each one is a scan of the quota) or 200,000 directory entries (fixed),
+  says which limit it reached and how to raise it, and reports the result as incomplete.
+
+If the API does not recognize some of the package URLs it was sent (it answers `n_invalid`), the
+file is marked *partial* and the first rejected ones are shown with the reason, so a file is never
+reported clean when part of it was not checked. Older API versions do not send the count.
+
+Each dependency file is **one scan of the daily quota** (see *Quotas*), plus one more per 5,000
+package URLs: a repository with 12 lockfiles uses 12 scans. The count is printed before anything
+is sent (and is `scans` in `--json`); in a terminal, `scan` asks before using 10 or more
+(`--yes` skips the question), and `--max-scans N` makes it send nothing when the run would use
+more than N, which keeps a CI job from spending the whole quota:
+
+```sh
+vulnfox scan --max-scans 10 --fail-on high
+```
 
 It is honest about what it could not check. At the end you get **Not scanned** (with the reason
 and how to fix it) and **Errors**, and the last line says *Incomplete result* unless every file
 was checked in full:
 
+- an empty dependency file is listed as such (nothing is sent for it);
 - a manifest without its lockfile (`package.json`, `pyproject.toml`, `Pipfile`, `build.gradle`,
   `Cargo.toml`, …) only has version ranges: create the lockfile (`npm install`, `poetry lock`,
   `uv lock`, `pipenv lock`, `gradle dependencies --write-locks`) and scan again;
@@ -188,6 +217,9 @@ failed, so a broken lockfile never looks like a clean result.
 ```sh
 vulnfox cve --list --urgent                   # the home's "patch first" ranking (default for --list)
 vulnfox cve --list --new --severity critical  # critical CVEs published in the last 14 days
+vulnfox cve --list --kev                      # the site's KEV page (/kev/), by score
+vulnfox cve --list --sort score               # the site's CVE explorer (/cves/)
+vulnfox cve --list --vendor fortinet --severity critical --sort date
 vulnfox cve --list --kev --days 30            # same as `vulnfox kev --days 30`
 vulnfox cve --search fortios ssl vpn          # like `vulnfox search`, CVEs only
 ```
@@ -197,6 +229,13 @@ plus critical and high CVEs published in the last 14, with the reasons each one 
 (exploited, critical, no auth needed, ransomware, high EPSS, recent). `--new` is the home's recent
 list, which only has critical and high CVEs, so `--severity` takes `critical`, `high` or both.
 Each list is one request; `--json` returns `{view, date, total, items}`.
+
+`--kev` alone, `--vendor`, `--severity`, `--text`, `--month YYYY-MM`, `--category`, `--platform`,
+`--ransomware` and `--sort score|date|cvss` read the site's CVE explorer (`GET /v1/cves`, the same
+rows and order as `/cves/` and `/kev/` with those filters). `--severity` takes one value there.
+It prints 50 rows by default and follows the page's "show more" up to `--limit 500`; `--json`
+returns `{view, filters, total, items}`. `--kev` with `--days` or `--max-pages` is still
+`vulnfox kev` (latest KEV additions by date).
 
 ### Scan a container image
 
@@ -278,6 +317,7 @@ claude mcp add vulnfox -- vulnfox mcp serve
 vulnfox news --list --today        # what security media published in the last 24 hours
 vulnfox news --with-cves --days 7  # only stories that mention a CVE
 vulnfox news --cve CVE-2021-44228  # who wrote about this CVE (last 30 days)
+vulnfox news --search ransomware   # like `vulnfox search`, news only
 ```
 
 The site's News page: stories from the outlets VulnFox follows, in English and Spanish, newest
@@ -300,7 +340,12 @@ empieza con `es` (o con `--lang es`). Crea tu API key en <https://vulnfox.ai/es/
 `vulnfox auth login`. Para CI: `VULNFOX_KEY=… vulnfox scan package-lock.json --fail-on high`.
 `vulnfox scan` sin argumentos busca los archivos de dependencias del directorio actual y sus
 subproyectos (Java, Python, Node, Go y más; ver *Scan a repository*), no entra en `node_modules`,
-`.git` ni entornos virtuales, no sigue enlaces simbólicos y al final lista lo que no pudo revisar.
+`.git` ni entornos virtuales, no sigue enlaces simbólicos, respeta `.gitignore`, no entra en
+repositorios anidados y al final lista lo que no pudo revisar. Cada archivo de dependencias es un
+escaneo del cupo diario: antes de enviar dice cuántos va a usar, en una terminal pregunta desde 10
+(`--yes` no pregunta) y `--max-scans N` no envía nada si se usarían más de N. Corta a 25 niveles
+(`--max-depth`, hasta 100) o 200 archivos (`--max-files`, hasta 1000) y dice cuál tocó. Si el cupo
+se agota a mitad de camino, muestra lo ya escaneado, lista el resto como no escaneado y sale con `2`.
 Si la cuenta agota su cupo diario de escaneos, `scan` y `stack upload` terminan con código `2`,
 dicen el tamaño del cupo y a qué hora se renueva (00:00 UTC) y no reintentan solos (ver *Quotas*).
 
