@@ -106,7 +106,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
-| `vulnfox incident [--hot\|--recent] [--kind X] [--search words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
+| `vulnfox incident [--hot\|--recent] [--kind X] [--search [--global] words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
 | `vulnfox webhook [add\|rm\|test\|rotate\|deliveries\|verify]` | Signed webhooks that receive your alerts as JSON |
@@ -297,6 +297,7 @@ Every alert from your stacks and watchlist is POSTed as JSON as it happens. Sign
 vulnfox incident --list --hot              # like the Incidents page: hottest first
 vulnfox incident --recent --kind ransomware --region latam
 vulnfox incident --search hospital         # every word must match (accents ignored)
+vulnfox incident --search --global microsoft   # like the Search page: /v1/search, 365 days
 vulnfox incident 20261219-a1b2c3           # one incident: summary, CVEs and its news sources
 ```
 
@@ -305,6 +306,14 @@ The same data and labels as the site's Incidents pages (the last 30 days). Filte
 `other`), `--sector`, `--region` (`latam`, `es`, `na`, `eu`, `apac`, `other`, `unknown`) and
 `--cve` (only incidents that involve a CVE). Victim, attacker, titles and summaries come from news
 outlets and AI: they are printed as plain text and live under `untrusted` in `--json`.
+
+`--search` filters those 30 days on your machine, like the filter box of the Incidents page.
+`--search --global` asks the site's general search instead (the Incidents group of the Search
+page): it also looks in summaries, goes back 365 days, orders by relevance and returns at most 20
+incidents (10 without an account), so the rows can differ from `--search` alone. When it returns
+that maximum the CLI says there may be more (`"truncated": true` in `--json`). The search does not
+return CVEs, sector, region or confirmation, so the table has no CVE column and `--sector`,
+`--region`, `--cve` and `--hot` do not work with `--global`.
 
 ### MCP
 
