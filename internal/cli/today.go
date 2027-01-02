@@ -44,6 +44,12 @@ func (a *app) today() error {
 		return a.explain(err)
 	}
 	if a.json {
+		// Same rule as the panel: a partial result says so before anything else. On stderr, so
+		// stdout stays the JSON answer (whose `failed` lists the same stacks), like the
+		// truncation warning of the list commands.
+		if failed := list(d, "failed"); len(failed) > 0 {
+			fmt.Fprintln(a.env.Stderr, partialText(a.lang, failed))
+		}
 		return a.raw(untrustedToday(d))
 	}
 	l, p, w := a.lang, a.painter(), a.wrapWidth()

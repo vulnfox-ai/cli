@@ -307,7 +307,12 @@ by priority, as many as the backend decides): `top` is not an array but an objec
 with that package's main finding (`id`, `known`, `title`, `sev`, `cvss`, `why`), and only its title
 goes under `untrusted`. `known` says whether the CVE is in VulnFox's database (it has a page on the
 site; it is not KEV membership), and `why` lists the reasons for its priority as keys like `kev`.
-Everything else is as the spec describes. Truncated:
+Everything else is as the spec describes. If a stack's findings could not be loaded, the same
+partial-results warning as the panel is written to stderr before the answer, so stdout stays valid
+JSON (`failed` in the answer lists those stacks). These paths, the warning and its order are
+checked by `TestTodayJSONGolden` in
+[`internal/cli/today_test.go`](internal/cli/today_test.go), against the full answer in
+[`internal/cli/testdata/today.golden.json`](internal/cli/testdata/today.golden.json). Truncated:
 
 ```json
 {
