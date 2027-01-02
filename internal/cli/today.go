@@ -65,10 +65,11 @@ func (a *app) today() error {
 
 	// The header that matters most: today's data against the versions of the scan. Without a
 	// usable `generated` there is no time to show: "—" instead of an invented midnight.
+	// The line says UTC, so date and time are both shown in UTC (the backend sends +00:00).
 	gen := parseTime(str(d, "generated"))
 	a.printf("\n%s\n", p.Bold(ui.T(l, "td.fresh")))
 	if !gen.IsZero() {
-		a.printf("%s\n", hang(ui.T(l, "td.live_k")+": "+fmt.Sprintf(ui.T(l, "td.live_v"), ddmm(gen, l), gen.UTC().Format("15:04")), w, "  ", "    "))
+		a.printf("%s\n", hang(ui.T(l, "td.live_k")+": "+fmt.Sprintf(ui.T(l, "td.live_v"), ddmm(gen.UTC(), l), gen.UTC().Format("15:04")), w, "  ", "    "))
 	} else {
 		a.printf("  %s: —\n", ui.T(l, "td.live_k"))
 	}
@@ -177,7 +178,7 @@ func (a *app) today() error {
 			a.printf("%s\n", packLine([]string{
 				ui.Clean(str(m, "id")) + "  " + ui.Clean(str(m, "name")),
 				fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)),
-				fmt.Sprintf(ui.T(l, "td.components"), intOf(m, "components")),
+				plural(l, "td.components", intOf(m, "components")),
 			}, " · ", w, "  ", "    "))
 		}
 	}
@@ -242,8 +243,9 @@ func (a *app) todayRow(r map[string]any, isWatch bool) {
 			}
 		}
 	}
-	id := ui.Clean(str(r, "id"))
-	head = append(head, p.Bold(id))
+	if id := ui.Clean(str(r, "id")); id != "" {
+		head = append(head, p.Bold(id))
+	}
 	for _, k := range list(r, "changed") {
 		if ks, _ := k.(string); ks == "kev" || ks == "sev" {
 			head = append(head, p.Sev("critical", ui.T(l, "td.changed."+ks)))
@@ -407,23 +409,26 @@ func parseTime(s string) time.Time {
 }
 
 // ddmm is the site's short date (account-today.js): "30/12" in Spanish, "Dec 30" in English.
+// Like the site, which reads the first ten characters of the ISO string, it is the calendar day
+// in the timestamp's own zone: "2026-12-30T23:30:00-05:00" is 30/12, not the UTC 31/12.
 func ddmm(t time.Time, lang string) string {
 	if t.IsZero() {
 		return "—"
 	}
-	t = t.UTC()
 	if lang == "es" {
 		return t.Format("02/01")
 	}
 	return t.Format("Jan 2")
 }
 
-// daysAgo counts UTC days from the scan to the response ("today", "1 day ago", "3 days ago").
+// daysAgo counts calendar days from the scan to the response ("today", "1 day ago", "3 days
+// ago") the way account-today.js's daysSince does: the scan's day in its own zone against the
+// response's day in UTC.
 func daysAgo(lang string, from, to time.Time) string {
 	if from.IsZero() || to.IsZero() {
 		return ""
 	}
-	n := int(utcDay(to).Sub(utcDay(from)).Hours() / 24)
+	n := int(utcDay(to).Sub(ownDay(from)).Hours() / 24)
 	switch {
 	case n <= 0:
 		return ui.T(lang, "td.today")
@@ -439,13 +444,19 @@ func utcDay(t time.Time) time.Time {
 	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 }
 
-// sameDay compares calendar days (year included, unlike ddmm's display): two unknown dates are
-// the same "—", one unknown and one known are not.
+// ownDay is t's calendar day in its own zone (what ddmm shows), as a UTC midnight so two of
+// them compare and subtract.
+func ownDay(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// sameDay compares the calendar days ddmm shows (year included, unlike the display), like the
+// site's snapSame: two unknown dates are the same "—", one unknown and one known are not.
 func sameDay(a, b time.Time) bool {
 	if a.IsZero() || b.IsZero() {
 		return a.IsZero() == b.IsZero()
 	}
-	return utcDay(a).Equal(utcDay(b))
+	return ownDay(a).Equal(ownDay(b))
 }
 
 const (
@@ -490,17 +501,29 @@ func visibleLen(s string) int {
 
 // packLine joins parts with sep on lines of at most w columns, breaking only between parts
 // (so "No authentication" or a package@version never splits). The first line starts with
-// first, the rest with cont. A part wider than the line gets a line of its own.
+// first, the rest with cont; a broken line ends with sep trimmed on the right (" ·"), and that
+// counts toward w. A part wider than the line (with that trailing separator) gets a line of its
+// own. Parts that take no column (empty, or only color codes) are skipped.
 func packLine(parts []string, sep string, w int, first, cont string) string {
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if visibleLen(part) > 0 {
+			kept = append(kept, part)
+		}
+	}
+	tail := visibleLen(strings.TrimRight(sep, " "))
 	var b strings.Builder
 	b.WriteString(first)
 	n, empty := visibleLen(first), true
-	for _, part := range parts {
-		if part == "" {
-			continue
-		}
+	for i, part := range kept {
 		pl := visibleLen(part)
-		if !empty && n+visibleLen(sep)+pl > w {
+		// A part that is not the last must leave room for the trailing separator, which is
+		// written on this line if the next part breaks.
+		need := pl
+		if i < len(kept)-1 {
+			need += tail
+		}
+		if !empty && n+visibleLen(sep)+need > w {
 			b.WriteString(strings.TrimRight(sep, " "))
 			b.WriteString("\n" + cont)
 			n = visibleLen(cont)

@@ -259,6 +259,23 @@ func TestTodayBranches(t *testing.T) {
 		{"scans a year apart", func(d map[string]any) {
 			d["oldest_analysis"], d["newest_analysis"] = "2098-12-30T09:00:00+00:00", "2099-12-30T09:00:00+00:00"
 		}, []string{"from the scan of Dec 30 to Dec 30 (oldest, 366 days ago)"}, nil},
+		// The site reads the date of the ISO string as written (its own zone), not in UTC: at
+		// 23:30 in -05:00 it is already the next day in UTC, and the CLI must not show that.
+		{"dates in their own zone", func(d map[string]any) {
+			d["oldest_analysis"] = "2099-12-30T22:00:00-05:00"
+			d["stacks"].([]any)[1].(map[string]any)["uploaded"] = "2099-12-28T23:30:00-05:00"
+		}, []string{"from the scan of Dec 30 (1 day ago)", "st1 api · scan of Dec 28 ·", "api (scan of Dec 28)"},
+			[]string{"Dec 31 (", "scan of Dec 29", "oldest,"}},
+		{"one component", func(d map[string]any) {
+			d["stacks"].([]any)[1].(map[string]any)["components"] = 1
+		}, []string{"st1 api · scan of Dec 28 · 1 component"}, []string{"1 components"}},
+		// A title with terminal control codes is cleaned by text() like every other field.
+		{"title with control codes", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["title"] = map[string]any{"en": "Remote\x1b[2J code execution"}
+		}, []string{"code execution"}, []string{"\x1b"}},
+		{"row without id", func(d map[string]any) {
+			delete(d["watch"].([]any)[0].(map[string]any), "id")
+		}, []string{"High 8.1 for Acme"}, []string{"High 8.1 ·"}},
 		{"same day", func(d map[string]any) {
 			d["oldest_analysis"], d["newest_analysis"] = "2099-12-30T01:00:00+00:00", "2099-12-30T23:00:00+00:00"
 		}, []string{"from the scan of Dec 30 (1 day ago)"}, []string{"oldest,"}},
@@ -323,6 +340,36 @@ func TestTodayNarrow(t *testing.T) {
 	}
 	if !strings.Contains(out, "KEV · Critical 9.8 · Ransomware · High EPSS ·\n    No authentication") {
 		t.Errorf("flags line does not break at a separator:\n%s", out)
+	}
+}
+
+// packLine never goes past w, counting the " ·" a broken line ends with, and skips parts that
+// take no column (a Bold of an empty id is only color codes).
+func TestPackLine(t *testing.T) {
+	bold := func(s string) string { return "\x1b[1m" + s + "\x1b[0m" }
+	cases := []struct {
+		name  string
+		parts []string
+		w     int
+		want  string
+	}{
+		// "  aaaa · bbbb" is exactly 13: without the trailing separator in the count, "bbbb"
+		// stays and the break writes " ·" at columns 14-15.
+		{"separator at the edge", []string{"aaaa", "bbbb", "cccc"}, 13, "  aaaa ·\n    bbbb ·\n    cccc"},
+		{"last part fills the line", []string{"aaaa", "bbbb"}, 13, "  aaaa · bbbb"},
+		{"color-only part", []string{"High", bold(""), "x"}, 40, "  High · x"},
+		{"empty part", []string{"", "a", ""}, 40, "  a"},
+	}
+	for _, c := range cases {
+		got := packLine(c.parts, " · ", c.w, "  ", "    ")
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		for _, ln := range strings.Split(got, "\n") {
+			if n := visibleLen(ln); n > c.w {
+				t.Errorf("%s: line of %d columns > %d: %q", c.name, n, c.w, ln)
+			}
+		}
 	}
 }
 
