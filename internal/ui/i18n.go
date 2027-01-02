@@ -1,6 +1,9 @@
 package ui
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // Lang picks "es" or "en": explicit flag, then VULNFOX_LANG, LC_ALL, LC_MESSAGES, LANG.
 func Lang(flag string, getenv func(string) string) string {
@@ -232,24 +235,65 @@ var texts = map[string]map[string]string{
 	},
 }
 
+// text is key's own text in lang. A key mapped to "" or to spaces only counts as missing, not
+// present: a text left blank by mistake would otherwise print «3 » with a dangling space and pass
+// every check.
+func text(lang, key string) (string, bool) {
+	s, ok := texts[lang][key]
+	return s, ok && strings.TrimSpace(s) != ""
+}
+
+// resolve is T's fallback chain: key's own text in lang, else in English.
+func resolve(lang, key string) (string, bool) {
+	if s, ok := text(lang, key); ok {
+		return s, true
+	}
+	return text("en", key)
+}
+
 // T translates key into lang (falls back to English, then the key).
 func T(lang, key string) string {
-	if s, ok := texts[lang][key]; ok {
-		return s
-	}
-	if s, ok := texts["en"][key]; ok {
+	if s, ok := resolve(lang, key); ok {
 		return s
 	}
 	return key
 }
 
-// SevLabel is the translated severity label ("-" when unknown).
+// Resolves says whether T(lang, key) gives a real text, through the same fallback as T, rather
+// than the raw key. Callers that pick between a key and something else use it instead of naming
+// the default language themselves.
+func Resolves(lang, key string) bool {
+	_, ok := resolve(lang, key)
+	return ok
+}
+
+// Has says whether key has a text of its own in lang, without T's fallback to English: a key
+// missing in one language would otherwise pass unnoticed. A blank text is not one.
+func Has(lang, key string) bool {
+	_, ok := text(lang, key)
+	return ok
+}
+
+// Langs are the languages with texts, sorted.
+func Langs() []string {
+	out := make([]string, 0, len(texts))
+	for l := range texts {
+		out = append(out, l)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SevNone is what SevLabel returns when there is no severity to show.
+const SevNone = "-"
+
+// SevLabel is the translated severity label (SevNone when there is none).
 func SevLabel(lang, sev string) string {
 	switch sev {
 	case "critical", "high", "medium", "low", "malicious":
 		return T(lang, sev)
 	case "", "none":
-		return "-"
+		return SevNone
 	}
 	return T(lang, "unknown")
 }
