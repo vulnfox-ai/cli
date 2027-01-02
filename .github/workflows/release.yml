@@ -100,15 +100,20 @@ jobs:
         with:
           version: "~> v2"
           args: release --clean --parallelism 2 --skip=publish,announce,changelog
+      # GoReleaser's dist also holds its metadata and binaries: only the seven release files go
+      # on, and release_check_dist.sh refuses anything else in the folder.
       - name: Check the archives
-        run: bash scripts/release_check_dist.sh dist "${TAG#v}"
+        run: |
+          mkdir release
+          cp dist/*.tar.gz dist/*.zip dist/checksums.txt release/
+          bash scripts/release_check_dist.sh release "${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ needs.verify.outputs.tag }}
           path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/checksums.txt
+            release/*.tar.gz
+            release/*.zip
+            release/checksums.txt
           if-no-files-found: error
           retention-days: 3
 
@@ -191,6 +196,10 @@ jobs:
     needs: [verify, build, draft]
     if: inputs.publish
     runs-on: ubuntu-24.04
+    outputs:
+      # "true" as soon as the release is public, even if the step fails after that, so
+      # verify-release still runs.
+      published: ${{ steps.publish.outputs.published }}
     # The owner approves here (required reviewer of this environment, docs/RELEASING.md), after
     # reviewing the draft the job above left.
     environment: release
@@ -246,6 +255,7 @@ jobs:
           name: release-${{ needs.verify.outputs.tag }}
           path: dist
       - name: Publish the draft (creates the tag)
+        id: publish
         env:
           # Publishing identity: the only place the token that publishes (and so creates the tag)
           # is set. To publish as a dedicated GitHub App instead, add a pinned
@@ -268,7 +278,28 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$check"
           bash scripts/release_check_dist.sh "$check" "${TAG#v}"
           cmp dist/checksums.txt "$check/checksums.txt"
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false >/dev/null
+          # The answer can be lost after GitHub applied the PATCH (a transport error): read the
+          # release back before deciding whether anything is public.
+          if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false >/dev/null; then
+            now=""
+            for attempt in 1 2 3; do
+              now="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.draft' 2>/dev/null)" && break
+              now=""
+              sleep $((attempt * 10))
+            done
+            case "$now" in
+              false) echo "::warning::the publish call failed, but release $RELEASE_ID is published: checking it as published" ;;
+              true)
+                echo "::error::publishing failed and release $RELEASE_ID is still a draft: nothing is public; re-run publish"
+                exit 1 ;;
+              *)
+                echo "::error::publishing failed and release $RELEASE_ID could not be read back: it may be public. Do not re-run publish; check it with scripts/release_verify.sh $TAG $SHA (docs/RELEASING.md)"
+                echo "**Could not tell whether $TAG was published.** Do not re-run publish; check it with \`bash scripts/release_verify.sh $TAG $SHA\`." >>"$GITHUB_STEP_SUMMARY"
+                exit 1 ;;
+            esac
+          fi
+          # Written before any check below: an output set after a failing exit is never written.
+          echo "published=true" >>"$GITHUB_OUTPUT"
           # Check-then-act: someone with write access could swap the files and checksums.txt of
           # the draft between the check above and the PATCH. Published, the release is immutable,
           # so checking once more now is final.
@@ -296,9 +327,11 @@ jobs:
           fi
           echo "Published $TAG on $SHA; the published files match this run's checksums.txt." >>"$GITHUB_STEP_SUMMARY"
 
+  # Runs even when publish failed after publishing (its post-publish check, or the lost PATCH
+  # answer above): that is when the independent check matters most.
   verify-release:
     needs: [verify, publish]
-    if: inputs.publish
+    if: always() && inputs.publish && needs.publish.outputs.published == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

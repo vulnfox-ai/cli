@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks a published release from the outside, like a user would (anyone can run it, no secret).
 # Usage: bash scripts/release_verify.sh vX.Y.Z <full commit sha>
-# Needs: git, jq, and gh 2.67 or later for `gh attestation verify`, with a session (gh auth
-# login, or GH_TOKEN).
+# Needs: git, jq, awk, sed, grep, head, tr, sort, cat, dirname, basename, mktemp, sha256sum (or shasum), and gh
+# 2.67 or later for `gh attestation verify`, with a session (gh auth login, or GH_TOKEN).
 #
 # Exit codes (release.yml and docs/RELEASING.md act on them):
 #   0   verified.
@@ -11,22 +11,43 @@
 #   2   could not run here: bad usage, a missing or too old tool, no gh session, or no
 #       permission (HTTP 401/403 that is not a rate limit). Not a verdict on the release: fix
 #       the environment and run again.
-#   75  could not check (GitHub API or network error, or the provenance is not visible yet).
-#       Nothing was found wrong: safe to run again later.
-set -euo pipefail
+#   75  could not check (GitHub API or network error, or the provenance is not visible yet in
+#       the first PROVENANCE_GRACE seconds after publishing). Nothing was found wrong: safe to
+#       run again later.
+# Any other failure of a command that is not handled below is reported as exit 2 (the ERR trap):
+# never 1, which only a real mismatch returns, and never a code outside this contract.
+set -Eeuo pipefail
+
+# Provenance is signed before the draft is created, so a release this old with no provenance at
+# all was never attested (made or changed by hand): a mismatch, not "not visible yet".
+PROVENANCE_GRACE=1800
 
 mismatch() { echo "MISMATCH: $*" >&2; exit 1; }
 env_fail() { echo "ENVIRONMENT (not a verdict on the release): $*" >&2; exit 2; }
 transient() { echo "TRANSIENT (safe to run again): $*" >&2; exit 75; }
+# In a subshell only pass the status on (Bash 3.2 also fires ERR in a command substitution that
+# is handled with ||); the main shell turns it into exit 2.
+trap 'rc=$? cmd=$BASH_COMMAND; [[ ${BASH_SUBSHELL:-0} -eq 0 ]] || exit "$rc"; env_fail "unexpected failure (exit $rc) at line $LINENO: $cmd"' ERR
 # A failed gh call is never a verdict by itself: a rate limit exits 75, a local or permission
 # problem (auth, 403, missing subcommand, trust root) exits 2, anything else (network, API) 75.
 # Order matters: GitHub answers a rate limit with 403 too, and that one is transient.
 rate_errors='rate limit|HTTP 429'
 env_errors='unknown command|not logged in|gh auth login|authentication|bad credentials|HTTP 401|HTTP 403|Resource not accessible|forbidden|trusted root'
+# Errors reaching GitHub or Sigstore, including the Go forms gh prints (context deadline
+# exceeded, EOF, context canceled, connection closed).
+transport_errors='HTTP (5[0-9][0-9]|429)|rate limit|timed? ?out|deadline exceeded|context canceled|(^|[^[:alnum:]])EOF([^[:alnum:]]|$)|connection (reset|refused|closed)|broken pipe|TLS handshake|no such host|network is unreachable|temporary failure'
 not_verdict() { # message output
   grep -Eiq "$rate_errors" <<<"$2" && transient "$1: $2"
   grep -Eiq "$env_errors" <<<"$2" && env_fail "$1: $2"
   transient "$1: $2"
+}
+# After the release is confirmed published and immutable it will never change: a failure that is
+# not a rate limit, a local or permission problem, or a transport error is a verdict.
+final_verdict() { # message output
+  grep -Eiq "$rate_errors" <<<"$2" && transient "$1 (rate limited): $2"
+  grep -Eiq "$env_errors" <<<"$2" && env_fail "$1: $2"
+  grep -Eiq "$transport_errors" <<<"$2" && transient "$1 (could not reach GitHub or Sigstore): $2"
+  mismatch "$1: $2"
 }
 
 [[ $# -eq 2 ]] || env_fail "usage: $0 vX.Y.Z <full commit sha>"
@@ -35,21 +56,22 @@ sha="$2"
 repo="${REPO:-vulnfox-ai/cli}"
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || env_fail "bad tag '$tag'"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || env_fail "bad sha"
-root="$(cd "$(dirname "$0")/.." && pwd)"
 
 # 0. Prerequisites, before touching the network (all of these are local).
-for tool in git gh jq awk; do
+for tool in git gh jq awk sed grep head tr sort cat dirname basename mktemp; do
   command -v "$tool" >/dev/null || env_fail "$tool is not installed"
 done
 command -v sha256sum >/dev/null || command -v shasum >/dev/null || env_fail "sha256sum (or shasum) is not installed"
-ghv="$(gh --version 2>/dev/null | sed -n 's/^gh version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -n 1)"
+root="$(cd "$(dirname "$0")/.." && pwd)" || env_fail "could not find the folder of $0"
+[[ -f "$root/scripts/release_check_dist.sh" ]] || env_fail "scripts/release_check_dist.sh not found next to $0"
+ghv="$(gh --version 2>/dev/null | sed -n 's/^gh version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -n 1)" || ghv=""
 read -r ghmaj ghmin <<<"${ghv:-0 0}"
 if ((ghmaj < 2 || (ghmaj == 2 && ghmin < 67))) || ! gh attestation verify --help >/dev/null 2>&1; then
   env_fail "gh 2.67 or later with 'gh attestation verify' is needed (got: $(gh --version 2>/dev/null | head -n 1))"
 fi
 gh auth token >/dev/null 2>&1 || env_fail "gh has no session: run gh auth login, or set GH_TOKEN"
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || env_fail "mktemp failed"
 trap 'rm -rf "$work"' EXIT
 err="$work/err"
 
@@ -90,11 +112,25 @@ case "$state" in
   *) transient "unexpected answer from the GitHub API for release $tag ($state)" ;;
 esac
 
-# 3. Same files, same checksums, and build provenance from release.yml on main at that commit.
+# 3. Exactly the seven files, same checksums, and build provenance from release.yml on main at
+# that commit. From here on the release is published and immutable: it cannot change any more.
+want="checksums.txt"
+for t in linux_amd64.tar.gz linux_arm64.tar.gz darwin_amd64.tar.gz darwin_arm64.tar.gz \
+  windows_amd64.zip windows_arm64.zip; do
+  want+=$'\n'"vulnfox_${tag#v}_${t}"
+done
+want="$(sort <<<"$want")"
+assets="$(jq -r '.assets // empty | .[].name' <<<"$rel" 2>/dev/null | sort)" ||
+  transient "unreadable asset list from the GitHub API for release $tag"
+if [[ "$assets" != "$want" ]]; then
+  extra="$(grep -vxF -f <(printf '%s\n' "$want") <<<"$assets" | tr '\n' ' ')" || extra=""
+  gone="$(grep -vxF -f <(printf '%s\n' "$assets") <<<"$want" | tr '\n' ' ')" || gone=""
+  mismatch "release $tag must have exactly the six archives and checksums.txt as assets (unexpected: ${extra:-none}; missing: ${gone:-none})"
+fi
 tmp="$work/dist"
 mkdir "$tmp"
 out="$(gh release download "$tag" --repo "$repo" --dir "$tmp" 2>&1)" ||
-  not_verdict "could not download the files of $tag" "$out"
+  final_verdict "could not download the files of the published, immutable $tag" "$out"
 # release_check_dist.sh: 1 is wrong contents, 2 (or anything else) is "could not check here".
 rc=0
 bash "$root/scripts/release_check_dist.sh" "$tmp" "${tag#v}" || rc=$?
@@ -104,8 +140,9 @@ case "$rc" in
   *) env_fail "release_check_dist.sh could not check the files of $tag (exit $rc, see above)" ;;
 esac
 
-# The draft job attests all seven files in one step, so they become visible together: none
-# visible is "not yet" (transient), some visible and some not is a mismatch.
+# The draft job attests all seven files in one step, so they become visible together: some
+# visible and some not is a mismatch; none visible is "not yet" (transient) only in the first
+# PROVENANCE_GRACE seconds after publishing, and a mismatch after that.
 files=("$tmp"/*.tar.gz "$tmp"/*.zip "$tmp"/checksums.txt)
 missing=()
 for f in "${files[@]}"; do
@@ -119,7 +156,13 @@ for f in "${files[@]}"; do
   fi
 done
 if [[ ${#missing[@]} -eq ${#files[@]} ]]; then
-  transient "no provenance visible (yet) for any file of $tag"
+  age="$(jq -r '.published_at // empty | now - fromdateiso8601 | floor' <<<"$rel" 2>/dev/null)" || age=""
+  [[ "$age" =~ ^-?[0-9]+$ ]] ||
+    transient "no provenance visible for any file of $tag, and its publish time could not be read"
+  if ((age > PROVENANCE_GRACE)); then
+    mismatch "no provenance for any file of $tag, published $((age / 60)) minutes ago: it was never attested by release.yml"
+  fi
+  transient "no provenance visible yet for any file of $tag, published $age seconds ago (it can take a few minutes)"
 elif [[ ${#missing[@]} -gt 0 ]]; then
   mismatch "no provenance for ${missing[*]} while the other files of $tag have it"
 fi
@@ -135,7 +178,7 @@ for f in "${files[@]}"; do
     if grep -Eiq "$env_errors" <<<"$out"; then
       env_fail "gh attestation verify could not run for $(basename "$f"): $out"
     fi
-    if grep -Eiq 'HTTP (5[0-9][0-9]|429)|rate limit|timed? ?out|connection (reset|refused)|TLS handshake|no such host|temporary failure' <<<"$out"; then
+    if grep -Eiq "$transport_errors" <<<"$out"; then
       transient "gh attestation verify could not reach its services for $(basename "$f"): $out"
     fi
     mismatch "the provenance of $(basename "$f") does not verify: $out"

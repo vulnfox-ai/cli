@@ -470,6 +470,18 @@ func TestReleaseWorkflow(t *testing.T) {
 				t.Error("release.yml/publish: the release count must be checked to be a number first")
 			}
 			after := s.Run[flip:]
+			// A lost answer to the PATCH must not kill the step before the post-publish checks:
+			// read the release back and only treat it as not published if it is still a draft.
+			if !strings.Contains(s.Run, `if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false`) ||
+				!strings.Contains(after, `--jq '.draft'`) || !strings.Contains(after, "false) echo") {
+				t.Error("release.yml/publish: the PATCH must be guarded and the release read back on failure")
+			}
+			// published=true is written right after publishing, before any check that can exit 1,
+			// so verify-release still runs when the post-publish check fails.
+			out, firstCheck := strings.Index(after, `echo "published=true" >>"$GITHUB_OUTPUT"`), strings.Index(after, "unverified()")
+			if s.ID != "publish" || out < 0 || firstCheck < 0 || out > firstCheck {
+				t.Error("release.yml/publish: the publish step (id publish) must write published=true before the post-publish checks")
+			}
 			// After publishing the tag is resolved to its commit (annotated tags followed);
 			// target_commitish can say "main" on a published release.
 			if !strings.Contains(after, `scripts/release_tag_commit.sh "$GITHUB_REPOSITORY" "$TAG"`) ||
@@ -500,9 +512,14 @@ func TestReleaseWorkflow(t *testing.T) {
 		t.Error("release.yml/publish: must stop a re-run once this run's release is published")
 	}
 
+	if got := strings.TrimSpace(publish.Outputs["published"]); got != "${{ steps.publish.outputs.published }}" {
+		t.Errorf("release.yml/publish: outputs.published must be ${{ steps.publish.outputs.published }}, got %q", got)
+	}
 	vr := wf.Jobs["verify-release"]
-	if !needs(vr, "publish") || strings.TrimSpace(vr.If) != "inputs.publish" {
-		t.Error("release.yml/verify-release: must need publish and run only if inputs.publish")
+	// always(): it must also run when publish failed after the release became public.
+	if !needs(vr, "publish") ||
+		strings.TrimSpace(vr.If) != "always() && inputs.publish && needs.publish.outputs.published == 'true'" {
+		t.Error("release.yml/verify-release: must need publish and run when publish published, even if publish failed")
 	}
 	verified := false
 	for _, s := range vr.Steps {

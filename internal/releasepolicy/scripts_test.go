@@ -117,6 +117,40 @@ func TestReleaseCheckDist(t *testing.T) {
 		t.Fatalf("an extra archive should exit 1, got %d", rc)
 	}
 
+	// Any other entry, whatever its name, is wrong contents too: checksums.txt only covers the
+	// six archives, so a file that is not an archive must not slip past the check.
+	for _, name := range []string{"install.sh", "README.txt", "vulnfox", ".hidden"} {
+		dir := t.TempDir()
+		writeDist(t, dir, v, sixArchives(v))
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("extra"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if rc := checkDist(t, dir, v); rc != 1 {
+			t.Fatalf("an extra file %q should exit 1, got %d", name, rc)
+		}
+	}
+	sub := t.TempDir()
+	writeDist(t, sub, v, sixArchives(v))
+	if err := os.Mkdir(filepath.Join(sub, "extra"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rc := checkDist(t, sub, v); rc != 1 {
+		t.Fatalf("an extra folder should exit 1, got %d", rc)
+	}
+	// Same name and same bytes, but a link: only the regular-file check catches it.
+	link := t.TempDir()
+	writeDist(t, link, v, sixArchives(v))
+	first := filepath.Join(link, sixArchives(v)[0])
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(ok, sixArchives(v)[0]), first); err != nil {
+		t.Fatal(err)
+	}
+	if rc := checkDist(t, link, v); rc != 1 {
+		t.Fatalf("an archive that is a link should exit 1, got %d", rc)
+	}
+
 	other := t.TempDir()
 	writeDist(t, other, "0.5.0", sixArchives("0.5.0"))
 	if rc := checkDist(t, other, v); rc != 1 {
