@@ -37,7 +37,7 @@ func (a *app) incidentCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:     "incident [ID | --search [--global] words…]",
 		Aliases: []string{"incidents"},
-		Short:   "Incidents and hacks from the news of the last 30 days (or one incident by ID)",
+		Short:   "Incidents and hacks from the news of the last 30 days (or one by ID; --search --global: 365 days)",
 		Long: "Incidents and hacks from the news of the last 30 days, like the Incidents page of the site.\n\n" +
 			"Without arguments it lists them, hottest first (more outlets, more recent). With an ID it shows that\n" +
 			"incident: summary, CVEs, victim, attacker and the news stories it comes from.\n\n" +
@@ -76,6 +76,10 @@ func (a *app) incidentCmd() *cobra.Command {
 				}
 			}
 			if global {
+				if listFlag {
+					return fmt.Errorf("--list does not work with --global: --global is a search, " +
+						"use vulnfox incident --search --global <words>")
+				}
 				// Words counted like the local --search (so `--global ""` or "  " has none), but the
 				// query goes as typed, only with the blanks collapsed: the server folds it itself.
 				q := strings.Join(strings.Fields(strings.Join(args, " ")), " ")
@@ -106,7 +110,8 @@ func (a *app) incidentCmd() *cobra.Command {
 	fl.BoolVar(&hot, "hot", false, "hottest first: more outlets and more recent (the default)")
 	fl.BoolVar(&recent, "recent", false, "most recently updated first (with --global: of the rows the search returned)")
 	fl.BoolVar(&search, "search", false, "treat the arguments as words to look for (all must match)")
-	fl.BoolVar(&global, "global", false, "with --search: the site's general search (365 days, by relevance, max 20)")
+	fl.BoolVar(&global, "global", false, fmt.Sprintf("with --search: the site's general search (365 days, by relevance, "+
+		"max %d, %d without an account)", searchMaxKey, searchMaxAnon))
 	fl.StringVar(&f.kind, "kind", "", "only this type: "+strings.Join(incidentKinds, ", "))
 	fl.StringVar(&f.sector, "sector", "", "only this sector: "+strings.Join(incidentSectors, ", "))
 	fl.StringVar(&f.region, "region", "", "only this region: "+strings.Join(incidentRegions, ", "))
@@ -163,11 +168,18 @@ func (a *app) searchIncidents(q, kind string, recent bool, limit int) error {
 	if a.cl.Anonymous() {
 		most = searchMaxAnon
 	}
-	// capped is about the server's cut, before --kind: how many came back, not how many survived.
-	capped := len(res.Incident) >= most
-	items := []map[string]any{} // never null in --json (TestIncidentSearchGlobalEmptyIsArray)
+	// Null rows are dropped first, so capped, total and items all count the same rows.
+	rows := make([]map[string]any, 0, len(res.Incident))
 	for _, it := range res.Incident {
-		if it != nil && (kind == "" || str(it, "kind") == kind || str(it, "label") == kind) {
+		if it != nil {
+			rows = append(rows, it)
+		}
+	}
+	// capped is about the server's cut, before --kind: how many came back, not how many survived.
+	capped := len(rows) >= most
+	items := []map[string]any{} // never null in --json (TestIncidentSearchGlobalEmptyIsArray)
+	for _, it := range rows {
+		if kind == "" || str(it, "kind") == kind || str(it, "label") == kind {
 			items = append(items, it)
 		}
 	}
@@ -182,10 +194,10 @@ func (a *app) searchIncidents(q, kind string, recent bool, limit int) error {
 	}
 	l := a.lang
 	switch {
-	case len(items) == 0 && kind != "" && len(res.Incident) > 0:
+	case len(items) == 0 && kind != "" && len(rows) > 0:
 		// --kind took every row: say so, not "add words", which would point at the wrong cause.
 		defer fmt.Fprintln(a.env.Stderr, a.painter().Dim(fmt.Sprintf(ui.T(l, "inc.search.empty_kind"),
-			len(res.Incident), kind)))
+			len(rows), kind)))
 	case capped && len(items) > 0:
 		note := fmt.Sprintf(ui.T(l, "inc.search.capped"), most)
 		if a.cl.Anonymous() {
@@ -230,23 +242,43 @@ func (a *app) searchIncidents(q, kind string, recent bool, limit int) error {
 	return nil
 }
 
-// untrustedSearch copies the rows of /v1/search for --json with the text that comes from news
-// outlets and AI (title, victim) under "untrusted", like the incident view and the rest of the
-// CLI's --json (README, "Text from external sources"): a consumer that trusts everything outside
-// "untrusted" must not trust those. The search itself returns them bare.
+// searchTrusted are the fields of a /v1/search incident row that do not come from news outlets or
+// AI (vt/search.py incident_row): ids, labels, the date and a count. Everything else goes under
+// "untrusted", so a field the search adds tomorrow is untrusted until someone lists it here.
+var searchTrusted = map[string]bool{"id": true, "kind": true, "label": true, "updated": true, "outlets": true}
+
+// untrustedSearch copies the rows of /v1/search for --json with every field that is not in
+// searchTrusted (today title and victim) under "untrusted", like the incident view and the rest
+// of the CLI's --json (README, "Text from external sources"): a consumer that trusts everything
+// outside "untrusted" must not trust those. The search itself returns them bare. An "untrusted"
+// the server already sent is kept (the fields go inside a copy of it), and a row with nothing
+// untrusted gets no envelope.
 func untrustedSearch(items []map[string]any) []map[string]any {
 	out := make([]map[string]any, 0, len(items))
 	for _, it := range items {
 		row := make(map[string]any, len(it))
 		un := map[string]any{}
-		for k, v := range it {
-			if k == "title" || k == "victim" {
+		switch u := it["untrusted"].(type) {
+		case map[string]any:
+			for k, v := range u {
 				un[k] = v
-			} else {
+			}
+		case nil:
+		default: // an unexpected shape: kept as is
+			un["server"] = u
+		}
+		for k, v := range it {
+			switch {
+			case k == "untrusted":
+			case searchTrusted[k]:
 				row[k] = v
+			default:
+				un[k] = v
 			}
 		}
-		row["untrusted"] = un
+		if len(un) > 0 {
+			row["untrusted"] = un
+		}
 		out = append(out, row)
 	}
 	return out

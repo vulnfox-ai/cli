@@ -325,7 +325,7 @@ With `--global`, `--json` prints `{"q", "source": "search", "order", "total", "i
 | Field | Meaning |
 |---|---|
 | `total` | rows left **after `--kind`** and **before `-n`** |
-| `items` | at most `-n` of those rows (always an array, `[]` when none); each row's `title` and `victim` come from news outlets and AI, so they are under `untrusted` (`untrusted.title`, `untrusted.victim`) |
+| `items` | at most `-n` of those rows (always an array, `[]` when none); only `id`, `kind`, `label`, `updated` and `outlets` stay at the top of each row; everything else (today `title` and `victim`, from news outlets and AI) is under `untrusted` |
 | `max` | the cap the CLI assumes for this query: 20 with a key, 10 without (the search answer does not say it, so the CLI mirrors the server's value) |
 | `truncated` | the search returned `max` rows (counted before `--kind`), so it may have more |
 

@@ -174,6 +174,7 @@ func TestIncidentSearchGlobalRejectsFieldsItLacks(t *testing.T) {
 		{"--search", "--global"},
 		{"--search", "--global", ""},
 		{"--search", "--global", "  ", " "},
+		{"--list", "--search", "--global", "x"},
 		{"--search", "--global", "x", "--hot"},
 		{"--search", "--global", "x", "--sector", "health"},
 		{"--search", "--global", "x", "--region", "latam"},
@@ -284,5 +285,52 @@ func TestIncidentSearchGlobalKindEmptiedCapped(t *testing.T) {
 	_, errOut, err = runAt(t, base, "incident", "--search", "--global", "x", "--kind", "breach")
 	if err != nil || !strings.Contains(errOut, "at most 20 incidents") || strings.Contains(errOut, "none of type") {
 		t.Errorf("err=%v stderr=%q", err, errOut)
+	}
+}
+
+// untrustedSearch trusts only the fields it lists: a new field of the search is untrusted, an
+// envelope the server sent is kept, and a row with nothing untrusted gets none.
+func TestUntrustedSearch(t *testing.T) {
+	rows := untrustedSearch([]map[string]any{
+		{"id": "a", "kind": "breach", "title": "T", "victim": "V", "actor": "X",
+			"untrusted": map[string]any{"summary": "S"}},
+		{"id": "b", "kind": "breach", "updated": "2026-12-01", "outlets": 2.0},
+	})
+	un, _ := rows[0]["untrusted"].(map[string]any)
+	if un["title"] != "T" || un["victim"] != "V" || un["actor"] != "X" || un["summary"] != "S" {
+		t.Errorf("envelope = %v", un)
+	}
+	for _, k := range []string{"title", "victim", "actor"} {
+		if _, bare := rows[0][k]; bare {
+			t.Errorf("%s left bare: %v", k, rows[0])
+		}
+	}
+	if rows[0]["id"] != "a" || rows[0]["kind"] != "breach" {
+		t.Errorf("trusted fields moved: %v", rows[0])
+	}
+	if _, ok := rows[1]["untrusted"]; ok || len(rows[1]) != 4 {
+		t.Errorf("row without untrusted text: %v", rows[1])
+	}
+}
+
+// Null rows are not rows: they count neither toward the cap nor toward total.
+func TestIncidentSearchGlobalNullRows(t *testing.T) {
+	rows := []map[string]any{nil}
+	for i := 0; i < searchMaxKey-1; i++ {
+		rows = append(rows, map[string]any{"id": fmt.Sprintf("r%d", i), "kind": "breach"})
+	}
+	out, errOut, err := runAt(t, searchRows(t, rows), "incident", "--search", "--global", "x", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Total     int  `json:"total"`
+		Truncated bool `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != searchMaxKey-1 || res.Truncated || errOut != "" {
+		t.Errorf("total=%d truncated=%v stderr=%q", res.Total, res.Truncated, errOut)
 	}
 }
