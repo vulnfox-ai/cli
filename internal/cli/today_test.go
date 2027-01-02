@@ -295,6 +295,33 @@ func TestTodayBranches(t *testing.T) {
 		{"row without id", func(d map[string]any) {
 			delete(d["watch"].([]any)[0].(map[string]any), "id")
 		}, []string{"High 8.1 for Acme"}, []string{"High 8.1 ·"}},
+		// Strings that clean to nothing are not items: no empty label, fix or id.
+		{"blank strings in lists", func(d map[string]any) {
+			d["watch"].([]any)[0].(map[string]any)["labels"] = []any{" ", "Acme", "\x1b"}
+			d["act"].([]any)[1].(map[string]any)["fixes"] = []any{"\x1b\x07", "2.0.5"}
+			d["week"].([]any)[0].(map[string]any)["ids"] = []any{"  ", "CVE-2099-0002"}
+		}, []string{"for Acme · alerted", "Safe version: 2.0.5", "3 findings: CVE-2099-0002 and 2 more"},
+			[]string{"for , Acme", "Acme,", "/ 2.0.5", ":  ,", ", CVE-2099-0002"}},
+		// A fix that cleans to nothing is no fix: «no fix» and «1 without a reported fix» never together.
+		{"blank fix and unfixed", func(d map[string]any) {
+			d["week"].([]any)[0].(map[string]any)["fix"] = " \x1b "
+		}, []string{"No fixed version reported"}, []string{"without a reported fix", "Safe version: 1.4.0"}},
+		{"unparseable dates", func(d map[string]any) {
+			r := d["act"].([]any)[1].(map[string]any)
+			r["kev_due"], r["notified"] = "soon", "yesterday"
+			d["watch"].([]any)[0].(map[string]any)["notified"] = "n/a"
+		}, []string{"possible in some stacks · data from the scan Safe", "for Acme check"}, []string{"CISA due", "alerted on", "—"}},
+		{"stack without name", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["stacks"] = []any{
+				map[string]any{"id": "st9", "uploaded": "2099-12-30T09:00:00+00:00"}, map[string]any{"name": " "}, "st-bad"}
+			d["act"].([]any)[0].(map[string]any)["stacks"] = []any{"bad", map[string]any{}}
+		}, []string{"In st9 (scan of Dec 30) and 4 more at"}, []string{"In (scan", "st9 (scan of Dec 30),", "st-bad"}},
+		{"row without head", func(d map[string]any) {
+			w := d["watch"].([]any)[0].(map[string]any)
+			delete(w, "id")
+			delete(w, "sev")
+			w["title"] = "Auth bypass"
+		}, []string{"you follow. Auth bypass for Acme · alerted"}, nil},
 		{"same day", func(d map[string]any) {
 			d["oldest_analysis"], d["newest_analysis"] = "2099-12-30T01:00:00+00:00", "2099-12-30T23:00:00+00:00"
 		}, []string{"from the scan of Dec 30 (1 day ago)"}, []string{"oldest,"}},
@@ -312,6 +339,12 @@ func TestTodayBranches(t *testing.T) {
 			for _, w := range c.want {
 				if !strings.Contains(f, w) {
 					t.Errorf("missing %q in\n%s", w, out)
+				}
+			}
+			for _, ln := range strings.Split(out, "\n") {
+				if ln != "" && strings.TrimSpace(ln) == "" {
+					t.Errorf("a line of only spaces in\n%q", out)
+					break
 				}
 			}
 			for _, n := range c.not {

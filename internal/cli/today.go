@@ -353,7 +353,11 @@ func (a *app) todayRow(r map[string]any, isWatch bool) {
 			head = append(head, p.Sev("critical", ui.T(l, "td.changed."+ks)))
 		}
 	}
-	a.printf("\n%s\n", packLine(head, " · ", w, "  ", "    "))
+	if len(head) > 0 {
+		a.printf("\n%s\n", packLine(head, " · ", w, "  ", "    "))
+	} else {
+		a.printf("\n")
+	}
 	if t := text(r["title"], l); t != "" {
 		a.printf("%s\n", hang(t, w, "    ", "    "))
 	}
@@ -373,14 +377,15 @@ func (a *app) todayRow(r map[string]any, isWatch bool) {
 			info = append(info, fmt.Sprintf("%s %d", ui.T(l, "td.possible"), n))
 		}
 	}
-	if truthy(r["kev"]) && str(r, "kev_due") != "" {
-		info = append(info, fmt.Sprintf(ui.T(l, "td.kev_due"), ddmm(parseTime(str(r, "kev_due")), l)))
+	// A date that doesn't parse is left out, not shown as "—".
+	if due := parseTime(str(r, "kev_due")); truthy(r["kev"]) && !due.IsZero() {
+		info = append(info, fmt.Sprintf(ui.T(l, "td.kev_due"), ddmm(due, l)))
 	}
 	if truthy(r["stale"]) {
 		info = append(info, ui.T(l, "td.row_stale"))
 	}
-	if n := str(r, "notified"); n != "" {
-		info = append(info, ui.T(l, "td.alerted_on")+" "+ddmm(parseTime(n), l))
+	if n := parseTime(str(r, "notified")); !n.IsZero() {
+		info = append(info, ui.T(l, "td.alerted_on")+" "+ddmm(n, l))
 	}
 	if len(info) > 0 {
 		a.printf("%s\n", packLine(info, " · ", w, "    ", "      "))
@@ -443,8 +448,8 @@ func (a *app) pkgRow(r map[string]any) {
 		line += " · " + ui.T(l, "td.row_stale")
 	}
 	a.printf("%s\n", hang(line, w, "    ", "      "))
-	fixes := strs(list(r, "fixes"))
-	switch fix := ui.Clean(str(r, "fix")); {
+	fixes, fix := strs(list(r, "fixes")), ui.Clean(str(r, "fix"))
+	switch {
 	case fix != "":
 		a.printf("    %s %s\n", ui.T(l, "td.safe"), p.Bold(fix))
 		if u := ui.Clean(str(r, "upgrade")); u != "" {
@@ -455,7 +460,7 @@ func (a *app) pkgRow(r map[string]any) {
 	default:
 		a.printf("    %s\n", ui.T(l, "td.no_fix"))
 	}
-	if n := intOf(r, "unfixed"); n > 0 && (str(r, "fix") != "" || len(fixes) > 0) {
+	if n := intOf(r, "unfixed"); n > 0 && (fix != "" || len(fixes) > 0) {
 		a.printf("    %s\n", p.Dim(plural(l, "td.unfixed", n)))
 	}
 	a.where(list(r, "stacks"))
@@ -467,20 +472,30 @@ func (a *app) where(stacks []any) {
 		return
 	}
 	l, p := a.lang, a.painter()
-	var ms []map[string]any
+	// Each stack by its name, or its id when the name is missing (like partialText); one with
+	// neither, or an entry that is not an object, is skipped, and with none left there is no line.
+	var names, dates []string
 	for _, s := range stacks {
-		if m, ok := s.(map[string]any); ok {
-			ms = append(ms, m)
+		m, _ := s.(map[string]any)
+		n := ui.Clean(str(m, "name"))
+		if n == "" {
+			n = ui.Clean(str(m, "id"))
+		}
+		if n != "" {
+			names = append(names, n)
+			dates = append(dates, fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)))
 		}
 	}
-	parts := make([]string, 0, len(ms))
-	for i, m := range ms {
-		part := fmt.Sprintf("%s (%s)", ui.Clean(str(m, "name")),
-			fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)))
+	if len(names) == 0 {
+		return
+	}
+	parts := make([]string, 0, len(names))
+	for i, n := range names {
+		part := fmt.Sprintf("%s (%s)", n, dates[i])
 		if i == 0 {
 			part = ui.T(l, "td.in_stacks") + " " + part
 		}
-		if i < len(ms)-1 {
+		if i < len(names)-1 {
 			part += ","
 		}
 		parts = append(parts, p.Dim(part))
@@ -493,10 +508,12 @@ func intOf(m map[string]any, k string) int {
 	return int(f)
 }
 
+// strs keeps the strings of l, cleaned; one that cleans to nothing (only spaces or control
+// characters) is dropped, so it neither prints an empty item nor counts as a listed one.
 func strs(l []any) []string {
 	out := make([]string, 0, len(l))
 	for _, v := range l {
-		if s, ok := v.(string); ok && s != "" {
+		if s, _ := v.(string); ui.Clean(s) != "" {
 			out = append(out, ui.Clean(s))
 		}
 	}
