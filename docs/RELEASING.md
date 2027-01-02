@@ -92,13 +92,22 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
    it stops. Otherwise it publishes the draft: this creates the tag on the SHA, and immutable
    releases lock the tag and the files. Right after publishing it downloads the release once more
    and fails the run if its `checksums.txt` is not the run's own (the draft could still be edited
-   between the last check and the publish); from then on the files cannot change.
+   between the last check and the publish); from then on the files cannot change. If `publish`
+   fails after publishing (or the runner dies after it), a re-run stops at once with "already
+   published by this run": do not re-run it, check the release with step 5.
    **Pending:** while "Freeze tags" covers every tag, publishing is expected to be refused (step 4
    of the setup).
-5. `verify-release` runs the check below on its own; a failure leaves the run red, with the
-   script's output in the job summary. **Do not re-run the job:** the release is already public
-   and immutable, so treat it as a bad published release (Rolling back). Anyone can run the
-   check again from outside (needs gh 2.67 or newer for `gh attestation`):
+5. `verify-release` runs the check below on its own, and the job summary says which result it
+   got, with the script's output:
+
+   | `release_verify.sh` exit | Meaning | What to do |
+   | --- | --- | --- |
+   | `0` | verified | nothing |
+   | `1` | **mismatch**: wrong tag commit, draft, not immutable, files not matching `checksums.txt`, provenance missing for some files or not verifying | do not re-run; the release is bad (Rolling back) |
+   | `75` | **could not check**: GitHub API or network error, rate limit, provenance not visible yet; the job already retried it 3 times | nothing was found wrong; re-run the job (or the script) later. Not a reason for a new patch |
+   | other | bad usage or a bug in the job | fix it and re-run; not a verdict on the release |
+
+   Anyone can run the check again from outside (needs gh 2.67 or newer for `gh attestation`):
 
    ```sh
    bash scripts/release_verify.sh vX.Y.Z <sha>
@@ -276,7 +285,11 @@ git tag -d vX.Y.Z
   A draft has no tag, so nothing else is left; run the release again with the same version.
 - **A bad published release:** with immutable releases it cannot be changed and its tag cannot be
   reused. Publish a new patch version and mark the bad one in its notes; do not delete it.
-- **`verify-release` failed (or `publish` failed after publishing):** the release is already
-  public and immutable. Do not re-run the job. Treat it as a bad published release: publish a new
-  patch version and mark the old one as bad in its notes. The job summary has the output of
-  `release_verify.sh` saying which check failed.
+- **`verify-release` said MISMATCH (exit 1), or `publish` failed after publishing:** the release
+  is already public and immutable. Do not re-run the job. Run
+  `bash scripts/release_verify.sh vX.Y.Z <sha>` once by hand: a real mismatch repeats (exit 1).
+  Then treat it as a bad published release: publish a new patch version and mark the old one as
+  bad in its notes.
+- **`verify-release` said "could not verify" (exit 75):** nothing was found wrong; do not burn
+  the version. Re-run the job or the script later. If it still cannot check after an hour, find
+  out why (the job summary has the output) before deciding the release is bad.

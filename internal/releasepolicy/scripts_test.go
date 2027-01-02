@@ -45,6 +45,19 @@ func TestReleaseGuardScript(t *testing.T) {
 	}
 }
 
+// release_verify.sh tells a bad release (1) from a check that could not run (75).
+func TestReleaseVerifyScript(t *testing.T) {
+	needTools(t, "bash", "jq", "sha256sum")
+	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "scripts", "release_verify_test.sh"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("release_verify_test.sh: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "cases passed") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
+
 func writeDist(t *testing.T, dir, version string, names []string) {
 	t.Helper()
 	var sums strings.Builder

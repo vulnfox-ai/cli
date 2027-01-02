@@ -12,6 +12,7 @@ import (
 )
 
 type step struct {
+	ID   string            `yaml:"id"`
 	Name string            `yaml:"name"`
 	Uses string            `yaml:"uses"`
 	Run  string            `yaml:"run"`
@@ -25,6 +26,7 @@ type job struct {
 	Environment any               `yaml:"environment"`
 	Permissions any               `yaml:"permissions"`
 	Env         map[string]string `yaml:"env"`
+	Outputs     map[string]string `yaml:"outputs"`
 	Uses        string            `yaml:"uses"`
 	Steps       []step            `yaml:"steps"`
 }
@@ -361,6 +363,14 @@ func TestReleaseWorkflow(t *testing.T) {
 		}
 		if strings.Contains(s.Run, "gh release create") {
 			created = true
+			// The draft id travels draft step -> draft job output -> publish env RELEASE_ID; a
+			// typo would only show in a real release, after the owner approved the environment.
+			if s.ID != "draft" || !strings.Contains(s.Run, `echo "release_id=$id" >>"$GITHUB_OUTPUT"`) {
+				t.Error(`release.yml/draft: the step creating the draft must have id "draft" and write release_id to GITHUB_OUTPUT`)
+			}
+			if !strings.Contains(s.Run, `test -n "$draft" || {`) {
+				t.Error("release.yml/draft: an empty draft lookup must fail right away with its own error")
+			}
 			if strings.Contains(s.Run, "/releases?per_page=100") && !strings.Contains(s.Run, "--paginate --slurp") {
 				t.Error("release.yml/draft: the draft lookup must read every page of releases")
 			}
@@ -384,7 +394,14 @@ func TestReleaseWorkflow(t *testing.T) {
 		t.Error("release.yml/draft: needs provenance attestation and a draft release")
 	}
 
+	if got := strings.TrimSpace(draft.Outputs["release_id"]); got != "${{ steps.draft.outputs.release_id }}" {
+		t.Errorf("release.yml/draft: outputs.release_id must be ${{ steps.draft.outputs.release_id }}, got %q", got)
+	}
+
 	publish := wf.Jobs["publish"]
+	if got := strings.TrimSpace(publish.Env["RELEASE_ID"]); got != "${{ needs.draft.outputs.release_id }}" {
+		t.Errorf("release.yml/publish: env.RELEASE_ID must be ${{ needs.draft.outputs.release_id }}, got %q", got)
+	}
 	if !needs(publish, "verify") || !needs(publish, "build") || !needs(publish, "draft") {
 		t.Error("release.yml/publish: must need verify, build and draft")
 	}
@@ -399,8 +416,19 @@ func TestReleaseWorkflow(t *testing.T) {
 	}
 	// After the approval: the guard again before publishing, then publish exactly this run's
 	// draft, with the files this run built.
-	recheck, publishSteps := false, 0
+	recheck, publishSteps, stopRerun := false, 0, false
 	for _, s := range publish.Steps {
+		// A re-run after this run published stops with its own error, before the guard would
+		// refuse the existing tag.
+		if strings.Contains(s.Run, `= "false $RELEASE_ID $TAG $SHA"`) {
+			if recheck || publishSteps > 0 {
+				t.Error("release.yml/publish: the already-published check must come before the guard")
+			}
+			if !strings.Contains(s.Run, "already published by this run") || !strings.Contains(s.Run, "exit 1") {
+				t.Error("release.yml/publish: an already-published release must fail with an explicit error")
+			}
+			stopRerun = true
+		}
 		if strings.Contains(s.Run, "scripts/release_guard.sh") {
 			if publishSteps > 0 {
 				t.Error("release.yml/publish: the guard must run again before publishing")
@@ -444,6 +472,9 @@ func TestReleaseWorkflow(t *testing.T) {
 	if !recheck || publishSteps != 1 {
 		t.Error("release.yml/publish: needs the guard again, then exactly one publish step")
 	}
+	if !stopRerun {
+		t.Error("release.yml/publish: must stop a re-run once this run's release is published")
+	}
 
 	vr := wf.Jobs["verify-release"]
 	if !needs(vr, "publish") || strings.TrimSpace(vr.If) != "inputs.publish" {
@@ -453,6 +484,13 @@ func TestReleaseWorkflow(t *testing.T) {
 	for _, s := range vr.Steps {
 		if strings.Contains(s.Run, `scripts/release_verify.sh "$TAG" "$SHA"`) {
 			verified = true
+			// Only "could not check" (75) is retried; a mismatch (1) is final.
+			for _, must := range []string{`rc="${PIPESTATUS[0]}"`, `[[ "$rc" == 75 && "$attempt" -lt 3 ]] || break`,
+				"MISMATCH", "safe to re-run", "GITHUB_STEP_SUMMARY", `[[ "$rc" == 0 ]] ||`} {
+				if !strings.Contains(s.Run, must) {
+					t.Errorf("release.yml/verify-release: must have %q (retry only transient failures, say which)", must)
+				}
+			}
 		}
 	}
 	if !verified {
