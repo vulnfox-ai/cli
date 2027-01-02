@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Offline tests of scripts/release_verify.sh exit codes with a fake gh and git (no network).
-# 0 verified, 1 mismatch (bad release), 2 bad usage, 75 could not check (safe to run again).
+# 0 verified, 1 mismatch (bad release), 2 could not run here (usage, tools, no session),
+# 75 could not check (safe to run again).
 # Run: bash scripts/release_verify_test.sh   (also run by go test ./... in internal/releasepolicy)
 set -euo pipefail
 
@@ -25,10 +26,16 @@ cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh. Failure modes come from files in $FAKE.
 case "$1" in
+  --version) echo "gh version $(cat "$FAKE/version" 2>/dev/null || echo 2.108.0) (2026-12-16)" ;;
+  auth)
+    [[ -f "$FAKE/noauth" ]] && exit 1
+    echo ghs_fake ;;
   api)
+    [[ -f "$FAKE/api.auth" ]] && { echo "gh: To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
     case "$2" in
       */releases/tags/*)
         [[ -f "$FAKE/release.fail" ]] && { echo "gh: HTTP 502" >&2; exit 1; }
+        [[ -f "$FAKE/release.404" ]] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
         cat "$FAKE/release.json" ;;
       */attestations/sha256:*)
         d="${2##*sha256:}"
@@ -43,6 +50,10 @@ case "$1" in
     dir=""; while [[ $# -gt 0 ]]; do [[ "$1" == --dir ]] && dir="$2"; shift; done
     cp "$FAKE"/dist/* "$dir"/ ;;
   attestation)
+    if [[ " $* " == *" --help "* ]]; then
+      [[ -f "$FAKE/noattest" ]] && { echo 'unknown command "attestation" for "gh"' >&2; exit 1; }
+      exit 0
+    fi
     [[ -f "$FAKE/verify.out" ]] && { cat "$FAKE/verify.out" >&2; exit 1; }
     exit 0 ;;
   *) echo "fake gh: unexpected $1" >&2; exit 2 ;;
@@ -63,10 +74,19 @@ reset() {
   (cd "$work/fake/dist" && sha256sum ./* | awk '{ print $1 }') >"$work/fake/attested"
 }
 
+# A PATH without jq: links to everything the script needs except jq.
+mkdir -p "$work/nojq"
+for tool in bash git awk sed grep tail head cat cp mkdir mktemp rm dirname basename sort find sha256sum; do
+  p="$(command -v "$tool")" && ln -sf "$p" "$work/nojq/$tool"
+done
+ln -sf "$work/bin/gh" "$work/nojq/gh"
+ln -sf "$work/bin/git" "$work/nojq/git"
+
 pass=0
+SYSPATH="$PATH"
 expect() { # want_code name [want_text]
   local out rc=0
-  out="$(PATH="$work/bin:$PATH" FAKE="$work/fake" REPO=vulnfox-ai/cli bash "$verify" "${ARGS[@]}" 2>&1)" || rc=$?
+  out="$(PATH="$work/bin:$SYSPATH" FAKE="$work/fake" REPO=vulnfox-ai/cli bash "$verify" "${ARGS[@]}" 2>&1)" || rc=$?
   if [[ "$rc" != "$1" ]]; then echo "FAIL: $2: exit $rc, want $1"; echo "$out"; exit 1; fi
   if [[ -n "${3:-}" ]] && ! grep -Fq -- "$3" <<<"$out"; then
     echo "FAIL (wrong reason): $2: want '$3'"; echo "$out"; exit 1
@@ -80,9 +100,19 @@ ARGS=(0.6.0 "$SHA"); reset; expect 2 "tag without v" "bad tag"
 ARGS=("$TAG"); reset; expect 2 "missing sha" "usage"
 ARGS=("$TAG" "$SHA")
 
+# Could not run here: 2, fix the environment (never a mismatch, never "look at the API").
+reset; echo 2.66.1 >"$work/fake/version"; expect 2 "gh older than 2.67" "gh 2.67 or later"
+reset; touch "$work/fake/noattest"; expect 2 "gh without attestation" "gh 2.67 or later"
+reset; touch "$work/fake/noauth"; expect 2 "gh without a session" "gh has no session"
+reset; touch "$work/fake/api.auth"; expect 2 "auth error from an API call" "ENVIRONMENT"
+reset; echo 'unknown command "verify" for "gh attestation"' >"$work/fake/verify.out"; expect 2 "verify subcommand missing" "ENVIRONMENT"
+reset; echo "Error: failed to load trusted root" >"$work/fake/verify.out"; expect 2 "no trust root" "ENVIRONMENT"
+reset; SYSPATH="$work/nojq"; expect 2 "jq not installed" "jq is not installed"; SYSPATH="$PATH"
+
 # Could not check: 75, safe to run again.
 reset; touch "$work/fake/lsremote.fail"; expect 75 "ls-remote fails" "TRANSIENT"
-reset; : >"$work/fake/lsremote"; expect 75 "tag not visible yet" "not visible"
+reset; : >"$work/fake/lsremote"; touch "$work/fake/release.404"; expect 75 "neither tag nor release visible yet" "neither tag"
+reset; : >"$work/fake/lsremote"; touch "$work/fake/release.fail"; expect 75 "no tag, release API 5xx" "could not be read"
 reset; touch "$work/fake/release.fail"; expect 75 "release API 5xx" "could not read release"
 reset; echo '<html>' >"$work/fake/release.json"; expect 75 "garbage from the API" "GitHub API"
 reset; touch "$work/fake/download.fail"; expect 75 "download fails" "could not download"
@@ -93,6 +123,7 @@ reset; echo "Error: rate limit exceeded" >"$work/fake/verify.out"; expect 75 "ra
 
 # Mismatch: 1, the release is bad.
 reset; printf '%s\trefs/tags/%s\n' "$OTHER" "$TAG" >"$work/fake/lsremote"; expect 1 "tag on another commit" "MISMATCH: tag v0.6.0 points to $OTHER"
+reset; : >"$work/fake/lsremote"; expect 1 "release without its tag" "does not exist on vulnfox-ai/cli although release"
 reset; echo '{"draft":true,"immutable":false}' >"$work/fake/release.json"; expect 1 "still a draft" "is a draft"
 reset; echo '{"draft":false}' >"$work/fake/release.json"; expect 1 "not immutable" "not immutable"
 reset; echo tampered >"$work/fake/dist/vulnfox_0.6.0_linux_amd64.tar.gz"; expect 1 "file swapped" "do not match its checksums.txt"

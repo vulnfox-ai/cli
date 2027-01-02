@@ -45,6 +45,14 @@ token (`persist-credentials: false`).
   `335604065`; numeric ids, so a renamed account cannot take over; an empty list or a
   non-numeric entry is refused), and a re-run by someone else (`GITHUB_TRIGGERING_ACTOR` must be
   the actor).
+
+  **Consequence of the re-run rule with the bot in the allowlist:** the rule compares the two
+  actors, not the allowlist, so the owner cannot re-run a run the bot dispatched (nor the bot one
+  the owner dispatched), although both ids are allowed. A transient failure in `draft` or
+  `publish` of a bot-dispatched run then needs a new dispatch, and if the draft already exists
+  the new dispatch is refused (one draft per tag): the owner first deletes the draft by hand
+  (Rolling back, "A bad draft") and then dispatches again with the same version. Whether to relax
+  this is part of the decision on who may dispatch a release; it is not changed here.
 - A SHA that is not the run commit or not the current head of `main` (main moved: start again).
 - A SHA that is not the merge commit of exactly one merged pull request into `main`.
 - **Different files from what CI tested:** the SHA's git tree must equal the PR head's tree, and
@@ -94,7 +102,9 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
    and fails the run if its `checksums.txt` is not the run's own (the draft could still be edited
    between the last check and the publish); from then on the files cannot change. If `publish`
    fails after publishing (or the runner dies after it), a re-run stops at once with "already
-   published by this run": do not re-run it, check the release with step 5.
+   published by this run": do not re-run it, check the release with step 5. If the draft was
+   deleted by hand meanwhile, the re-run stops with "draft ... no longer exists": dispatch a new
+   run instead.
    **Pending:** while "Freeze tags" covers every tag, publishing is expected to be refused (step 4
    of the setup).
 5. `verify-release` runs the check below on its own, and the job summary says which result it
@@ -105,7 +115,11 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
    | `0` | verified | nothing |
    | `1` | **mismatch**: wrong tag commit, draft, not immutable, files not matching `checksums.txt`, provenance missing for some files or not verifying | do not re-run; the release is bad (Rolling back) |
    | `75` | **could not check**: GitHub API or network error, rate limit, provenance not visible yet; the job already retried it 3 times | nothing was found wrong; re-run the job (or the script) later. Not a reason for a new patch |
-   | other | bad usage or a bug in the job | fix it and re-run; not a verdict on the release |
+   | `2` | **could not run here**: a missing tool (`git`, `gh`, `jq`), `gh` older than 2.67 or without `gh attestation verify`, no `gh` session (or an auth error later), a missing Sigstore trusted root, or bad usage. Checked before any network call | fix the environment and run again; not a verdict on the release |
+   | other | a bug in the job | fix it and re-run; not a verdict on the release |
+
+   `scripts/release_verify_test.sh` covers each exit code with a fake `gh` and `git` (28 cases,
+   offline, run by `go test ./...`).
 
    Anyone can run the check again from outside (needs gh 2.67 or newer for `gh attestation`):
 
@@ -285,6 +299,10 @@ git tag -d vX.Y.Z
   A draft has no tag, so nothing else is left; run the release again with the same version.
 - **A bad published release:** with immutable releases it cannot be changed and its tag cannot be
   reused. Publish a new patch version and mark the bad one in its notes; do not delete it.
+- **`publish` said "published but could not be re-verified":** the release is public and
+  immutable, but the job could not download or read it back. Do not re-run `publish`; run
+  `bash scripts/release_verify.sh vX.Y.Z <sha>` and treat the release as suspicious until it
+  passes (exit 1: bad release, below; exit 75: try again later).
 - **`verify-release` said MISMATCH (exit 1), or `publish` failed after publishing:** the release
   is already public and immutable. Do not re-run the job. Run
   `bash scripts/release_verify.sh vX.Y.Z <sha>` once by hand: a real mismatch repeats (exit 1).

@@ -173,9 +173,9 @@ jobs:
             jq -c --arg t "$TAG" '[.[][] | select(.tag_name == $t and .draft)] | if length == 1 then .[0] else empty end')"
           test -n "$draft" || { echo "::error::expected exactly one draft for $TAG after creating it"; exit 1; }
           target="$(jq -r '.target_commitish' <<<"$draft")"
-          test "$target" = "$SHA"
+          test "$target" = "$SHA" || { echo "::error::the draft for $TAG targets '$target', not $SHA"; exit 1; }
           id="$(jq -r '.id' <<<"$draft")"
-          [[ "$id" =~ ^[0-9]+$ ]]
+          [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::draft id '$id' is not numeric"; exit 1; }
           check="$(mktemp -d)"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$check"
           bash scripts/release_check_dist.sh "$check" "${TAG#v}"
@@ -214,7 +214,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::no draft id from the draft job"; exit 1; }
-          rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")"
+          err="$(mktemp)"
+          if ! rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" 2>"$err")"; then
+            if grep -q 'HTTP 404' "$err"; then
+              echo "::error::draft $RELEASE_ID no longer exists (deleted by hand?); dispatch a new release run instead of re-running"
+            else
+              echo "::error::could not read draft $RELEASE_ID (GitHub API): $(cat "$err")"
+            fi
+            exit 1
+          fi
           if test "$(jq -r '[.draft, .id, .tag_name, .target_commitish] | map(tostring) | join(" ")' <<<"$rel")" = "false $RELEASE_ID $TAG $SHA"; then
             echo "::error::$TAG (release $RELEASE_ID) was already published by this run: do not re-run publish. Check it with scripts/release_verify.sh $TAG $SHA and see docs/RELEASING.md, Rolling back"
             echo "**$TAG was already published by this run.** Do not re-run publish; see docs/RELEASING.md, Rolling back." >>"$GITHUB_STEP_SUMMARY"
@@ -260,9 +268,14 @@ jobs:
           # Check-then-act: someone with write access could swap the files and checksums.txt of
           # the draft between the check above and the PATCH. Published, the release is immutable,
           # so checking once more now is final.
+          # Every failure from here on is after the publish: the release is public and immutable.
           after="$(mktemp -d)"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$after"
-          pub="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")"
+          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$after" ||
+            ! pub="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")"; then
+            echo "::error::$TAG was published but could not be re-verified: do not re-run publish; check it with scripts/release_verify.sh $TAG $SHA and treat it as suspicious until it passes (docs/RELEASING.md)"
+            echo "**$TAG is published (public and immutable) but could not be re-verified.** Do not re-run publish. Check it with \`bash scripts/release_verify.sh $TAG $SHA\` and treat it as suspicious until it passes." >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           if ! test "$(jq -r '[.id, .draft, .target_commitish] | map(tostring) | join(" ")' <<<"$pub")" = "$RELEASE_ID false $SHA" ||
             ! bash scripts/release_check_dist.sh "$after" "${TAG#v}" ||
             ! cmp dist/checksums.txt "$after/checksums.txt"; then
@@ -292,9 +305,10 @@ jobs:
       # The same check anyone can run from outside: tag on SHA, published and immutable, files
       # match checksums.txt, provenance from this workflow on main at SHA.
       - name: Verify the published release
-        # release_verify.sh exit codes: 0 verified, 1 mismatch (bad release), 2 bad usage, 75 could
-        # not check (API, network, provenance not visible yet). Only 75 is retried, and the job
-        # summary says which one it was and whether re-running is safe (docs/RELEASING.md).
+        # release_verify.sh exit codes: 0 verified, 1 mismatch (bad release), 2 could not run here
+        # (tools, gh session, usage), 75 could not check (API, network, provenance not visible
+        # yet). Only 75 is retried, and the job summary says which one it was and whether
+        # re-running is safe (docs/RELEASING.md).
         run: |
           gh --version
           log="$(mktemp)"
@@ -311,7 +325,8 @@ jobs:
             0) verdict="Verified $TAG: bash scripts/release_verify.sh $TAG $SHA" ;;
             1) verdict="**MISMATCH: the published $TAG is not what it must be.** Do not re-run. Treat it as a bad release (docs/RELEASING.md, Rolling back)." ;;
             75) verdict="**Could not verify $TAG** after $attempt attempts (GitHub API, network, or provenance not visible yet). Nothing was found wrong: it is safe to re-run this job later. This alone is not a reason for a new patch." ;;
-            *) verdict="**release_verify.sh failed with exit $rc** (bad usage or a bug in this job, not a verdict on the release). Fix it and re-run this job." ;;
+            2) verdict="**Could not run release_verify.sh here** (missing or too old tool, no gh session, or bad usage). Not a verdict on the release: fix the job and re-run it." ;;
+            *) verdict="**release_verify.sh failed with exit $rc** (a bug, not a verdict on the release). Fix it and re-run this job." ;;
           esac
           {
             echo "$verdict"

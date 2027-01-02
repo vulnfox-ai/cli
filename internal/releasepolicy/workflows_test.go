@@ -368,8 +368,10 @@ func TestReleaseWorkflow(t *testing.T) {
 			if s.ID != "draft" || !strings.Contains(s.Run, `echo "release_id=$id" >>"$GITHUB_OUTPUT"`) {
 				t.Error(`release.yml/draft: the step creating the draft must have id "draft" and write release_id to GITHUB_OUTPUT`)
 			}
-			if !strings.Contains(s.Run, `test -n "$draft" || {`) {
-				t.Error("release.yml/draft: an empty draft lookup must fail right away with its own error")
+			for _, must := range []string{`test -n "$draft" || {`, `test "$target" = "$SHA" || {`, `[[ "$id" =~ ^[0-9]+$ ]] || {`} {
+				if !strings.Contains(s.Run, must) {
+					t.Errorf("release.yml/draft: %q must fail with its own error, not a bare assert", must)
+				}
 			}
 			if strings.Contains(s.Run, "/releases?per_page=100") && !strings.Contains(s.Run, "--paginate --slurp") {
 				t.Error("release.yml/draft: the draft lookup must read every page of releases")
@@ -427,6 +429,9 @@ func TestReleaseWorkflow(t *testing.T) {
 			if !strings.Contains(s.Run, "already published by this run") || !strings.Contains(s.Run, "exit 1") {
 				t.Error("release.yml/publish: an already-published release must fail with an explicit error")
 			}
+			if !strings.Contains(s.Run, `if ! rel="$(gh api`) || !strings.Contains(s.Run, "no longer exists") {
+				t.Error("release.yml/publish: a draft deleted by hand must fail with an explicit error")
+			}
 			stopRerun = true
 		}
 		if strings.Contains(s.Run, "scripts/release_guard.sh") {
@@ -456,6 +461,10 @@ func TestReleaseWorkflow(t *testing.T) {
 			// The draft can be edited between that check and the PATCH: check the published
 			// (now immutable) files again after it, and fail hard if they differ.
 			after := s.Run[flip:]
+			// A download or lookup error after the publish still says the release is public.
+			if !strings.Contains(after, `if ! gh release download "$TAG"`) || !strings.Contains(after, "could not be re-verified") {
+				t.Error("release.yml/publish: the download and lookup after publishing must fail with their own message")
+			}
 			for _, must := range []string{`gh release download "$TAG"`, "scripts/release_check_dist.sh",
 				`cmp dist/checksums.txt "$after/checksums.txt"`, "exit 1"} {
 				if !strings.Contains(after, must) {
@@ -486,7 +495,7 @@ func TestReleaseWorkflow(t *testing.T) {
 			verified = true
 			// Only "could not check" (75) is retried; a mismatch (1) is final.
 			for _, must := range []string{`rc="${PIPESTATUS[0]}"`, `[[ "$rc" == 75 && "$attempt" -lt 3 ]] || break`,
-				"MISMATCH", "safe to re-run", "GITHUB_STEP_SUMMARY", `[[ "$rc" == 0 ]] ||`} {
+				"MISMATCH", "safe to re-run", "Could not run release_verify.sh here", "GITHUB_STEP_SUMMARY", `[[ "$rc" == 0 ]] ||`} {
 				if !strings.Contains(s.Run, must) {
 					t.Errorf("release.yml/verify-release: must have %q (retry only transient failures, say which)", must)
 				}
