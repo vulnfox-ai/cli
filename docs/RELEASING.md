@@ -90,11 +90,15 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
    and approves `publish` in the Actions UI (or rejects it: nothing is published). The job checks
    everything again after the approval; if `main` moved, the tag appeared or the draft changed,
    it stops. Otherwise it publishes the draft: this creates the tag on the SHA, and immutable
-   releases lock the tag and the files.
+   releases lock the tag and the files. Right after publishing it downloads the release once more
+   and fails the run if its `checksums.txt` is not the run's own (the draft could still be edited
+   between the last check and the publish); from then on the files cannot change.
    **Pending:** while "Freeze tags" covers every tag, publishing is expected to be refused (step 4
    of the setup).
-5. `verify-release` runs the check below on its own; a failure leaves the run red. Anyone can run
-   it again from outside (needs gh 2.67 or newer for `gh attestation`):
+5. `verify-release` runs the check below on its own; a failure leaves the run red, with the
+   script's output in the job summary. **Do not re-run the job:** the release is already public
+   and immutable, so treat it as a bad published release (Rolling back). Anyone can run the
+   check again from outside (needs gh 2.67 or newer for `gh attestation`):
 
    ```sh
    bash scripts/release_verify.sh vX.Y.Z <sha>
@@ -224,7 +228,9 @@ owner" policy. "Freeze tags" was never changed.
 - **The draft is visible** to people with write access before publishing; nothing is public until
   the owner approves `publish`. Someone with write access could edit the draft while it waits:
   `publish` refuses changed files (its `checksums.txt` must equal the run's artifact) or a second
-  release for the tag; the title and notes are not checked again, so the owner reviews them in
+  release for the tag, and checks the files again right after publishing, which closes the gap
+  between its check and the publish (if they changed there, the run is red and the release is
+  bad: Rolling back). The title and notes are not checked again, so the owner reviews them in
   the draft before approving.
 
 ## How people install it
@@ -256,7 +262,21 @@ git tag -d vX.Y.Z
   "Freeze tags".
 - **A run failed before the draft:** nothing to undo; fix and run again.
 - **A bad draft:** reject the `publish` approval (or let it expire), so it stays unpublished (no
-  tag exists), and release the next patch version. The draft job refuses a second draft for the
-  same tag. Nothing is deleted.
+  tag exists). The workflow deletes nothing and the draft job refuses a second draft for the same
+  tag, so as long as the draft exists **that version number is burned**, even for a draft made
+  before the owner reviewed anything: the next run needs the next patch version. To reuse the
+  number, the owner deletes the draft by hand (no guard does this; check it is the draft, not a
+  published release):
+
+  ```sh
+  gh release view vX.Y.Z -R vulnfox-ai/cli --json isDraft --jq .isDraft   # must print true
+  gh release delete vX.Y.Z -R vulnfox-ai/cli --yes
+  ```
+
+  A draft has no tag, so nothing else is left; run the release again with the same version.
 - **A bad published release:** with immutable releases it cannot be changed and its tag cannot be
   reused. Publish a new patch version and mark the bad one in its notes; do not delete it.
+- **`verify-release` failed (or `publish` failed after publishing):** the release is already
+  public and immutable. Do not re-run the job. Treat it as a bad published release: publish a new
+  patch version and mark the old one as bad in its notes. The job summary has the output of
+  `release_verify.sh` saying which check failed.

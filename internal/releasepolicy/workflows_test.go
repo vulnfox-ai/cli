@@ -349,8 +349,11 @@ func TestReleaseWorkflow(t *testing.T) {
 			if !strings.Contains(s.Run, `test "$out" = "tag=$TAG"`) {
 				t.Error("release.yml/draft: the guard must confirm the same tag as verify")
 			}
-			if !strings.Contains(s.Run, "/releases?per_page=100") || !strings.Contains(s.Run, `.tag_name == \"$TAG\"`) {
+			if !strings.Contains(s.Run, "/releases?per_page=100") || !strings.Contains(s.Run, `select(.tag_name == $t)`) {
 				t.Error("release.yml/draft: must refuse an existing release or draft for the tag")
+			}
+			if !strings.Contains(s.Run, "--paginate --slurp") {
+				t.Error("release.yml/draft: the release list must be read from every page")
 			}
 		}
 		if strings.HasPrefix(s.Uses, "actions/attest-build-provenance@") {
@@ -358,6 +361,9 @@ func TestReleaseWorkflow(t *testing.T) {
 		}
 		if strings.Contains(s.Run, "gh release create") {
 			created = true
+			if strings.Contains(s.Run, "/releases?per_page=100") && !strings.Contains(s.Run, "--paginate --slurp") {
+				t.Error("release.yml/draft: the draft lookup must read every page of releases")
+			}
 			if !strings.Contains(s.Run, "--draft") || !strings.Contains(s.Run, `--target "$SHA"`) {
 				t.Error("release.yml/draft: release must be a draft targeting the verified SHA")
 			}
@@ -412,10 +418,20 @@ func TestReleaseWorkflow(t *testing.T) {
 			if s.Env["GH_TOKEN"] == "" {
 				t.Error("release.yml/publish: the publish step sets the publishing token")
 			}
+			flip := strings.Index(s.Run, "draft=false")
 			for _, must := range []string{`releases/$RELEASE_ID`, `"true $TAG $SHA"`, `test "$n" = 1`,
-				"scripts/release_check_dist.sh", "cmp dist/checksums.txt"} {
-				if !strings.Contains(s.Run, must) {
+				"--paginate --slurp", "scripts/release_check_dist.sh", "cmp dist/checksums.txt"} {
+				if i := strings.Index(s.Run, must); i < 0 || i > flip {
 					t.Errorf("release.yml/publish: publish step must check %q before publishing", must)
+				}
+			}
+			// The draft can be edited between that check and the PATCH: check the published
+			// (now immutable) files again after it, and fail hard if they differ.
+			after := s.Run[flip:]
+			for _, must := range []string{`gh release download "$TAG"`, "scripts/release_check_dist.sh",
+				`cmp dist/checksums.txt "$after/checksums.txt"`, "exit 1"} {
+				if !strings.Contains(after, must) {
+					t.Errorf("release.yml/publish: publish step must check %q again after publishing", must)
 				}
 			}
 		}

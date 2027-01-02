@@ -146,8 +146,9 @@ jobs:
           out="$(bash scripts/release_guard.sh)"
           test "$out" = "tag=$TAG"
           # Drafts are only listed with write access, so this job also looks for an old draft.
-          n="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$TAG\")] | length")"
+          # Every page: with more than 100 releases an old one for the tag could be on page 2.
+          n="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq --arg t "$TAG" '[.[][] | select(.tag_name == $t)] | length')"
           test "$n" = 0 || { echo "::error::a release or draft for $TAG already exists"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -168,8 +169,8 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
             --title "$TAG" --notes-file "docs/releases/$TAG.md" \
             dist/*.tar.gz dist/*.zip dist/checksums.txt
-          draft="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$TAG\" and .draft)] | if length == 1 then .[0] else empty end")"
+          draft="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -c --arg t "$TAG" '[.[][] | select(.tag_name == $t and .draft)] | if length == 1 then .[0] else empty end')"
           target="$(jq -r '.target_commitish' <<<"$draft")"
           test "$target" = "$SHA"
           id="$(jq -r '.id' <<<"$draft")"
@@ -232,15 +233,28 @@ jobs:
           # release for the tag, and the same files this run built and attested.
           rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")"
           test "$(jq -r '[.draft, .tag_name, .target_commitish] | map(tostring) | join(" ")' <<<"$rel")" = "true $TAG $SHA"
-          n="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$TAG\")] | length")"
+          n="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq --arg t "$TAG" '[.[][] | select(.tag_name == $t)] | length')"
           test "$n" = 1 || { echo "::error::$n releases or drafts for $TAG, want only this run's draft"; exit 1; }
           check="$(mktemp -d)"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$check"
           bash scripts/release_check_dist.sh "$check" "${TAG#v}"
           cmp dist/checksums.txt "$check/checksums.txt"
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false >/dev/null
-          echo "Published $TAG on $SHA." >>"$GITHUB_STEP_SUMMARY"
+          # Check-then-act: someone with write access could swap the files and checksums.txt of
+          # the draft between the check above and the PATCH. Published, the release is immutable,
+          # so checking once more now is final.
+          after="$(mktemp -d)"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$after"
+          pub="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")"
+          if ! test "$(jq -r '[.id, .draft, .target_commitish] | map(tostring) | join(" ")' <<<"$pub")" = "$RELEASE_ID false $SHA" ||
+            ! bash scripts/release_check_dist.sh "$after" "${TAG#v}" ||
+            ! cmp dist/checksums.txt "$after/checksums.txt"; then
+            echo "::error::$TAG was published but is not what this run built: treat it as a bad release (docs/RELEASING.md, Rolling back)"
+            echo "**$TAG was published with files this run did not build.** Treat it as a bad release: docs/RELEASING.md, Rolling back." >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Published $TAG on $SHA; the published files match this run's checksums.txt." >>"$GITHUB_STEP_SUMMARY"
 
   verify-release:
     needs: [verify, publish]
@@ -262,7 +276,21 @@ jobs:
       # The same check anyone can run from outside: tag on SHA, published and immutable, files
       # match checksums.txt, provenance from this workflow on main at SHA.
       - name: Verify the published release
+        # The output goes to the job summary too, so a red run says which check failed. Do not
+        # re-run this job on failure: the release is already public (docs/RELEASING.md).
         run: |
           gh --version
-          bash scripts/release_verify.sh "$TAG" "$SHA"
-          echo "Verified $TAG: bash scripts/release_verify.sh $TAG $SHA" >>"$GITHUB_STEP_SUMMARY"
+          set -o pipefail
+          log="$(mktemp)"
+          if bash scripts/release_verify.sh "$TAG" "$SHA" 2>&1 | tee "$log"; then
+            echo "Verified $TAG: bash scripts/release_verify.sh $TAG $SHA" >>"$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "**release_verify.sh failed for the published $TAG.** Do not re-run; treat it as a bad"
+              echo "release (docs/RELEASING.md, Rolling back)."
+              echo '```'
+              tail -n 50 "$log"
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

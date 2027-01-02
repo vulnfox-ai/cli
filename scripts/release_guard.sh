@@ -60,7 +60,7 @@ done
 [[ "$allowed" == true ]] || fail "actor id $GITHUB_ACTOR_ID is not in RELEASE_ACTOR_IDS"
 # A re-run keeps the original actor; GITHUB_TRIGGERING_ACTOR is who pressed re-run.
 [[ -n "${GITHUB_ACTOR:-}" && "${GITHUB_TRIGGERING_ACTOR:-}" == "$GITHUB_ACTOR" ]] ||
-  fail "only the owner can run or re-run a release"
+  fail "a re-run must be triggered by the same actor that dispatched the release"
 [[ "$GITHUB_SHA" == "$SHA" ]] || fail "main moved: the run is on $GITHUB_SHA, not on $SHA"
 
 # 2. SHA is still the head of main (main only moves through tested PRs).
