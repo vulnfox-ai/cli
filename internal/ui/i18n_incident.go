@@ -30,12 +30,19 @@ func init() {
 		"inc.victim":         "Afectado", "inc.actor": "Atacante", "inc.sector": "Sector", "inc.country": "País",
 		"inc.first_seen": "Primera nota", "inc.updated": "Actualizado", "inc.sources": "Fuentes",
 		"inc.patched": "parche disponible", "inc.not_tracked": "no está en VulnFox",
-		"inc.no_summary": "Todavía no hay resumen: mira las fuentes.",
-		"inc.empty":      "No hay incidentes con estos filtros.",
-		"inc.rules":      "Solo enlazamos a medios: nunca a sitios de filtraciones ni de extorsión, y no publicamos datos de personas. Lo que no está confirmado se marca como tal.",
-		"inc.not_found":  "No hay un incidente %s en los últimos 30 días (el sitio y la API guardan ese período).",
-		"inc.bad_id":     "%q no es un ID de incidente (AAAAMMDD-xxxxxx). Para buscar por texto: vulnfox incident --search %s",
-		"inc.shown":      "%d de %d incidentes (últimos 30 días).",
+		"inc.no_summary":   "Todavía no hay resumen: mirá las fuentes.",
+		"inc.empty":        "No hay incidentes con estos filtros.",
+		"inc.rules":        "Solo enlazamos a medios: nunca a sitios de filtraciones ni de extorsión, y no publicamos datos de personas. Lo que no está confirmado se marca como tal.",
+		"inc.not_found":    "No hay un incidente %s en los últimos 30 días (el sitio y la API guardan ese período).",
+		"inc.bad_id":       "%q no es un ID de incidente (AAAAMMDD-xxxxxx). Para buscar por texto: vulnfox incident --search %s",
+		"inc.shown":        "%d de %d incidentes (últimos 30 días).",
+		"inc.search.shown": "%d de %d incidentes de la búsqueda.",
+		"inc.search.capped": "La búsqueda devuelve como mucho %d incidentes: puede haber más. Agregá palabras, " +
+			"o usá --search sin --global para filtrar todos los de los últimos 30 días.",
+		"inc.search.capped_anon": "Sin cuenta la búsqueda devuelve como mucho %d incidentes: puede haber más. " +
+			"Con cuenta, hasta %d: `vulnfox auth login`.",
+		"inc.search.empty_kind": "La búsqueda devolvió %d incidentes, pero ninguno es de tipo %s. " +
+			"Probá sin --kind.",
 	})
 	add("en", map[string]string{
 		"inc.col.updated": "UPDATED", "inc.col.kind": "TYPE", "inc.col.outlets": "OUTLETS",
@@ -60,11 +67,17 @@ func init() {
 		"inc.victim":         "Victim", "inc.actor": "Attacker", "inc.sector": "Sector", "inc.country": "Country",
 		"inc.first_seen": "First seen", "inc.updated": "Updated", "inc.sources": "Sources",
 		"inc.patched": "patch available", "inc.not_tracked": "not in VulnFox",
-		"inc.no_summary": "No summary yet: see the sources.",
-		"inc.empty":      "No incidents match these filters.",
-		"inc.rules":      "We only link to news outlets: never to leak or extortion sites, and we never publish personal data. Unconfirmed claims are marked as such.",
-		"inc.not_found":  "No incident %s in the last 30 days (the site and the API keep that period).",
-		"inc.bad_id":     "%q is not an incident ID (YYYYMMDD-xxxxxx). To search by text: vulnfox incident --search %s",
-		"inc.shown":      "%d of %d incidents (last 30 days).",
+		"inc.no_summary":   "No summary yet: see the sources.",
+		"inc.empty":        "No incidents match these filters.",
+		"inc.rules":        "We only link to news outlets: never to leak or extortion sites, and we never publish personal data. Unconfirmed claims are marked as such.",
+		"inc.not_found":    "No incident %s in the last 30 days (the site and the API keep that period).",
+		"inc.bad_id":       "%q is not an incident ID (YYYYMMDD-xxxxxx). To search by text: vulnfox incident --search %s",
+		"inc.shown":        "%d of %d incidents (last 30 days).",
+		"inc.search.shown": "%d of %d incidents from the search.",
+		"inc.search.capped": "The search returns at most %d incidents: there may be more. Add words, " +
+			"or use --search without --global to filter every incident of the last 30 days.",
+		"inc.search.capped_anon": "Without an account the search returns at most %d incidents: there may be more. " +
+			"With an account, up to %d: `vulnfox auth login`.",
+		"inc.search.empty_kind": "The search returned %d incidents, but none of type %s. Try without --kind.",
 	})
 }
