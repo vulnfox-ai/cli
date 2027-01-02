@@ -565,8 +565,9 @@ func visibleLen(s string) int {
 // packLine joins parts with sep on lines of at most w columns, breaking only between parts
 // (so "No authentication" or a package@version never splits). The first line starts with
 // first, the rest with cont; a broken line ends with sep trimmed on the right (" ·"), and that
-// counts toward w. A part wider than the line (with that trailing separator) gets a line of its
-// own. Parts that take no column (empty, or only color codes) are skipped.
+// counts toward w. A part that, once on a line of its own, leaves no room for that trailing
+// separator breaks without it; a part wider than the line gets a line of its own (the only
+// line that may pass w). Parts that take no column (empty, or only color codes) are skipped.
 func packLine(parts []string, sep string, w int, first, cont string) string {
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -587,7 +588,11 @@ func packLine(parts []string, sep string, w int, first, cont string) string {
 			need += tail
 		}
 		if !empty && n+visibleLen(sep)+need > w {
-			b.WriteString(strings.TrimRight(sep, " "))
+			// The reserve above only covers parts placed on the current line: one placed after
+			// a break can fill it up to w, so the separator goes only if it still fits.
+			if n+tail <= w {
+				b.WriteString(strings.TrimRight(sep, " "))
+			}
 			b.WriteString("\n" + cont)
 			n = visibleLen(cont)
 		} else if !empty {

@@ -369,6 +369,11 @@ func TestPackLine(t *testing.T) {
 		{"last part fills the line", []string{"aaaa", "bbbb"}, 13, "  aaaa · bbbb"},
 		{"color-only part", []string{"High", bold(""), "x"}, 40, "  High · x"},
 		{"empty part", []string{"", "a", ""}, 40, "  a"},
+		// After a break, a part of 15-16 columns leaves no room at w=20 for the " ·" of the
+		// next break (4 of cont + 15 + 2 = 21): that line must break without it.
+		{"full line after a break", []string{"aa", strings.Repeat("p", 15), "c"}, 20, "  aa ·\n    " + strings.Repeat("p", 15) + "\n    c"},
+		{"full line after a break, edge", []string{"aa", strings.Repeat("p", 16), "c"}, 20, "  aa ·\n    " + strings.Repeat("p", 16) + "\n    c"},
+		{"one column left for the separator", []string{"aa", strings.Repeat("p", 14), "c"}, 20, "  aa ·\n    " + strings.Repeat("p", 14) + " ·\n    c"},
 	}
 	for _, c := range cases {
 		got := packLine(c.parts, " · ", c.w, "  ", "    ")
