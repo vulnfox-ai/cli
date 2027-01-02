@@ -1,12 +1,14 @@
 # Manual, reviewed release of the CLI (docs/RELEASING.md). There is no tag trigger: a tag push
 # never builds or publishes anything.
-# - Only the owner, by hand, from main, on a PR merge commit whose files CI tested on the PR head
-#   (scripts/release_guard.sh), checked again after the environment approval.
+# - Dispatched by hand by an allowed actor (RELEASE_ACTOR_IDS), from main, on a PR merge commit
+#   whose files CI tested on the PR head (scripts/release_guard.sh).
 # - publish=false (default) is a dry run: checks, tests and the six archives, kept as a run
 #   artifact for 3 days. No tag, no release, no attestation.
-# - publish=true also signs build provenance and creates a DRAFT release. The owner reviews it
-#   and publishes it by hand: publishing creates the tag, and immutable releases lock the tag
-#   and the files.
+# - publish=true also signs build provenance and creates a DRAFT release (no tag, visible only
+#   with write access). Then the publish job waits for the owner's approval of the environment
+#   release, with the draft already there to review; after the approval it checks everything
+#   again and publishes the draft (this creates the tag; immutable releases lock the tag and the
+#   files). verify-release then runs scripts/release_verify.sh on the published release.
 name: release
 
 on:
@@ -32,7 +34,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  OWNER_ACTOR_ID: "4028336"
+  # Numeric actor ids allowed to dispatch a release: the owner (pablokbs) and the bot that
+  # dispatches for the owner to approve (openbotgit[bot]). Nothing is published without the
+  # owner's approval of the environment release (publish job).
+  RELEASE_ACTOR_IDS: "4028336 335604065"
   # CI runs only on pull_request ("PR events only"): the guard checks this workflow's run on the
   # PR head and that the merge commit has the same files (scripts/release_guard.sh).
   CI_WORKFLOW: .github/workflows/ci.yml
@@ -95,15 +100,20 @@ jobs:
         with:
           version: "~> v2"
           args: release --clean --parallelism 2 --skip=publish,announce,changelog
+      # GoReleaser's dist also holds its metadata and binaries: only the seven release files go
+      # on, and release_check_dist.sh refuses anything else in the folder.
       - name: Check the archives
-        run: bash scripts/release_check_dist.sh dist "${TAG#v}"
+        run: |
+          mkdir release
+          cp dist/*.tar.gz dist/*.zip dist/checksums.txt release/
+          bash scripts/release_check_dist.sh release "${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ needs.verify.outputs.tag }}
           path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/checksums.txt
+            release/*.tar.gz
+            release/*.zip
+            release/checksums.txt
           if-no-files-found: error
           retention-days: 3
 
@@ -111,9 +121,8 @@ jobs:
     needs: [verify, build]
     if: inputs.publish
     runs-on: ubuntu-24.04
-    # Give this environment the owner as required reviewer for a second confirmation
-    # (docs/RELEASING.md).
-    environment: release
+    # No environment: a draft creates no tag and only people with write access see it. The
+    # owner's approval is on the publish job, so the draft is ready to review when it is asked.
     permissions:
       contents: write
       id-token: write
@@ -121,6 +130,8 @@ jobs:
       checks: read
       pull-requests: read
       actions: read
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
     env:
       TAG: ${{ needs.verify.outputs.tag }}
       SHA: ${{ inputs.sha }}
@@ -130,9 +141,9 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
-      # The approval may come hours later: main, the PR checks, the tag and the release are
-      # checked again now, before anything is written.
-      - name: Release guard again, after the approval
+      # The build takes minutes: main, the PR checks, the tag and the release are checked again
+      # now, before anything is written.
+      - name: Release guard again, before the draft
         env:
           VERSION: ${{ inputs.version }}
           GITHUB_ACTOR_ID: ${{ github.actor_id }}
@@ -140,8 +151,10 @@ jobs:
           out="$(bash scripts/release_guard.sh)"
           test "$out" = "tag=$TAG"
           # Drafts are only listed with write access, so this job also looks for an old draft.
-          n="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$TAG\")] | length")"
+          # Every page: with more than 100 releases an old one for the tag could be on page 2.
+          n="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq --arg t "$TAG" '[.[][] | select(.tag_name == $t)] | length')"
+          [[ "$n" =~ ^[0-9]+$ ]] || { echo "::error::could not count the releases for $TAG (got '$n')"; exit 1; }
           test "$n" = 0 || { echo "::error::a release or draft for $TAG already exists"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -156,18 +169,215 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/checksums.txt
-      - name: Draft release (the owner publishes it)
+      - name: Draft release (published by the publish job after the owner's approval)
+        id: draft
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
             --title "$TAG" --notes-file "docs/releases/$TAG.md" \
             dist/*.tar.gz dist/*.zip dist/checksums.txt
-          target="$(gh api "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .target_commitish")"
-          test "$target" = "$SHA"
+          draft="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -c --arg t "$TAG" '[.[][] | select(.tag_name == $t and .draft)] | if length == 1 then .[0] else empty end')"
+          test -n "$draft" || { echo "::error::expected exactly one draft for $TAG after creating it"; exit 1; }
+          target="$(jq -r '.target_commitish' <<<"$draft")"
+          test "$target" = "$SHA" || { echo "::error::the draft for $TAG targets '$target', not $SHA"; exit 1; }
+          id="$(jq -r '.id' <<<"$draft")"
+          [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::draft id '$id' is not numeric"; exit 1; }
           check="$(mktemp -d)"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$check"
           bash scripts/release_check_dist.sh "$check" "${TAG#v}"
+          echo "release_id=$id" >>"$GITHUB_OUTPUT"
           {
-            echo "Draft release $TAG on $SHA. Review it and publish it by hand."
-            echo "After publishing: bash scripts/release_verify.sh $TAG $SHA"
+            echo "Draft release $TAG on $SHA: $(jq -r '.html_url' <<<"$draft")"
+            echo "Review it (six archives, checksums.txt, notes, target commit), then approve the"
+            echo "environment release to publish it."
           } >>"$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [verify, build, draft]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    outputs:
+      # "true" as soon as the release is public, even if the step fails after that, so
+      # verify-release still runs.
+      published: ${{ steps.publish.outputs.published }}
+    # The owner approves here (required reviewer of this environment, docs/RELEASING.md), after
+    # reviewing the draft the job above left.
+    environment: release
+    permissions:
+      contents: write
+      checks: read
+      pull-requests: read
+      actions: read
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ inputs.sha }}
+      RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      # A re-run after this run already published (the post-publish check failed, or the runner
+      # died after the PATCH) must stop with a clear reason, not on the guard's "tag exists".
+      - name: Stop if this run already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::no draft id from the draft job"; exit 1; }
+          err="$(mktemp)"
+          if ! rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" 2>"$err")"; then
+            if grep -q 'HTTP 404' "$err"; then
+              echo "::error::draft $RELEASE_ID no longer exists (deleted by hand?); dispatch a new release run instead of re-running"
+            else
+              echo "::error::could not read draft $RELEASE_ID (GitHub API): $(cat "$err")"
+            fi
+            exit 1
+          fi
+          # The id is this run's draft, so "not a draft any more" means this run published it
+          # (target_commitish is not used: on a published release it can say "main").
+          if test "$(jq -r '[.draft, .id, .tag_name] | map(tostring) | join(" ")' <<<"$rel")" = "false $RELEASE_ID $TAG"; then
+            echo "::error::$TAG (release $RELEASE_ID) was already published by this run: do not re-run publish. Check it with scripts/release_verify.sh $TAG $SHA and see docs/RELEASING.md, Rolling back"
+            echo "**$TAG was already published by this run.** Do not re-run publish; see docs/RELEASING.md, Rolling back." >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      # The approval may come hours later: main, the PR checks, the tag and the release are
+      # checked again now, before anything is written.
+      - name: Release guard again, after the approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          out="$(bash scripts/release_guard.sh)"
+          test "$out" = "tag=$TAG"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.verify.outputs.tag }}
+          path: dist
+      - name: Publish the draft (creates the tag)
+        id: publish
+        env:
+          # Publishing identity: the only place the token that publishes (and so creates the tag)
+          # is set. To publish as a dedicated GitHub App instead, add a pinned
+          # actions/create-github-app-token step before this one and point this line at its
+          # output (docs/RELEASING.md, "Who creates the tag").
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::no draft id from the draft job"; exit 1; }
+          # Exactly the draft this run created: still a draft, same tag, same commit, the only
+          # release for the tag, and the same files this run built and attested.
+          rel="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")"
+          state="$(jq -r '[.draft, .tag_name, .target_commitish] | map(tostring) | join(" ")' <<<"$rel")"
+          test "$state" = "true $TAG $SHA" ||
+            { echo "::error::release $RELEASE_ID is not this run's draft of $TAG on $SHA (draft, tag, target: $state)"; exit 1; }
+          n="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq --arg t "$TAG" '[.[][] | select(.tag_name == $t)] | length')"
+          [[ "$n" =~ ^[0-9]+$ ]] || { echo "::error::could not count the releases for $TAG (got '$n')"; exit 1; }
+          test "$n" = 1 || { echo "::error::$n releases or drafts for $TAG, want only this run's draft"; exit 1; }
+          check="$(mktemp -d)"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$check"
+          bash scripts/release_check_dist.sh "$check" "${TAG#v}"
+          cmp dist/checksums.txt "$check/checksums.txt"
+          # The answer can be lost after GitHub applied the PATCH (a transport error): read the
+          # release back before deciding whether anything is public.
+          if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false >/dev/null; then
+            now=""
+            for attempt in 1 2 3; do
+              now="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.draft' 2>/dev/null)" && break
+              now=""
+              sleep $((attempt * 10))
+            done
+            case "$now" in
+              false) echo "::warning::the publish call failed, but release $RELEASE_ID is published: checking it as published" ;;
+              true)
+                echo "::error::publishing failed and release $RELEASE_ID is still a draft: nothing is public; re-run publish"
+                exit 1 ;;
+              *)
+                echo "::error::publishing failed and release $RELEASE_ID could not be read back: it may be public. Do not re-run publish; check it with scripts/release_verify.sh $TAG $SHA (docs/RELEASING.md)"
+                echo "**Could not tell whether $TAG was published.** Do not re-run publish; check it with \`bash scripts/release_verify.sh $TAG $SHA\`." >>"$GITHUB_STEP_SUMMARY"
+                exit 1 ;;
+            esac
+          fi
+          # Written before any check below: an output set after a failing exit is never written.
+          echo "published=true" >>"$GITHUB_OUTPUT"
+          # Check-then-act: someone with write access could swap the files and checksums.txt of
+          # the draft between the check above and the PATCH. Published, the release is immutable,
+          # so checking once more now is final.
+          # Every failure from here on is after the publish: the release is public and immutable.
+          # The tag is resolved to its commit (following an annotated tag), not read from
+          # target_commitish, which can say "main".
+          unverified() {
+            echo "::error::$TAG was published but could not be re-verified ($1): do not re-run publish; check it with scripts/release_verify.sh $TAG $SHA and treat it as suspicious until it passes (docs/RELEASING.md)"
+            echo "**$TAG is published (public and immutable) but could not be re-verified** ($1). Do not re-run publish. Check it with \`bash scripts/release_verify.sh $TAG $SHA\` and treat it as suspicious until it passes." >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          after="$(mktemp -d)"
+          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$after"; then unverified "download failed"; fi
+          pub="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")" || unverified "release lookup failed"
+          commit="$(bash scripts/release_tag_commit.sh "$GITHUB_REPOSITORY" "$TAG")" || unverified "tag lookup failed"
+          dist=0
+          bash scripts/release_check_dist.sh "$after" "${TAG#v}" || dist=$?
+          [[ "$dist" == 0 || "$dist" == 1 ]] || unverified "release_check_dist.sh could not run (exit $dist)"
+          if ! test "$(jq -r '[.id, .draft] | map(tostring) | join(" ")' <<<"$pub")" = "$RELEASE_ID false" ||
+            [[ "$commit" != "$SHA" ]] || [[ "$dist" != 0 ]] ||
+            ! cmp dist/checksums.txt "$after/checksums.txt"; then
+            echo "::error::$TAG was published but is not what this run built (release $(jq -r .id <<<"$pub"), tag on $commit): treat it as a bad release (docs/RELEASING.md, Rolling back)"
+            echo "**$TAG was published with files or a tag this run did not build.** Treat it as a bad release: docs/RELEASING.md, Rolling back." >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Published $TAG on $SHA; the published files match this run's checksums.txt." >>"$GITHUB_STEP_SUMMARY"
+
+  # Runs even when publish failed after publishing (its post-publish check, or the lost PATCH
+  # answer above): that is when the independent check matters most.
+  verify-release:
+    needs: [verify, publish]
+    if: always() && inputs.publish && needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ inputs.sha }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      # The same check anyone can run from outside: tag on SHA, published and immutable, files
+      # match checksums.txt, provenance from this workflow on main at SHA.
+      - name: Verify the published release
+        # release_verify.sh exit codes: 0 verified, 1 mismatch (bad release), 2 could not run here
+        # (tools, gh session, usage), 75 could not check (API, network, provenance not visible
+        # yet). Only 75 is retried, and the job summary says which one it was and whether
+        # re-running is safe (docs/RELEASING.md).
+        run: |
+          gh --version
+          log="$(mktemp)"
+          for attempt in 1 2 3; do
+            set +e
+            bash scripts/release_verify.sh "$TAG" "$SHA" 2>&1 | tee -a "$log"
+            rc="${PIPESTATUS[0]}"
+            set -e
+            [[ "$rc" == 75 && "$attempt" -lt 3 ]] || break
+            echo "::warning::attempt $attempt could not check $TAG (exit 75); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
+          case "$rc" in
+            0) verdict="Verified $TAG: bash scripts/release_verify.sh $TAG $SHA" ;;
+            1) verdict="**MISMATCH: the published $TAG is not what it must be.** Do not re-run. Treat it as a bad release (docs/RELEASING.md, Rolling back)." ;;
+            75) verdict="**Could not verify $TAG** after $attempt attempts over ~90s (GitHub API, network, or provenance not visible yet; the job did not wait longer). Nothing was found wrong: it is safe to re-run this job later. This alone is not a reason for a new patch." ;;
+            2) verdict="**Could not run release_verify.sh here** (missing or too old tool, no gh session, no permission, or bad usage). Not a verdict on the release: fix the job and re-run it." ;;
+            *) verdict="**release_verify.sh failed with exit $rc** (a bug, not a verdict on the release). Fix it and re-run this job." ;;
+          esac
+          {
+            echo "$verdict"
+            if [[ "$rc" != 0 ]]; then
+              echo '```'
+              tail -n 50 "$log"
+              echo '```'
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+          [[ "$rc" == 0 ]] || { echo "::error::$verdict"; exit 1; }

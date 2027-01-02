@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks that a manual release (release.yml) may go ahead. Read-only: it only calls the GitHub
 # API with the job token (contents, checks, pull-requests and actions: read) and never creates
-# anything. release.yml runs it twice: before the build and again after the environment
-# approval, right before the draft, so main, the tag and the checks are rechecked.
+# anything. release.yml runs it before the build, again right before the draft, and again
+# after the environment approval, right before publishing, so main, the tag and the checks are
+# rechecked.
 #
 # Required environment (release.yml sets it; tests use a fake gh):
 #   VERSION            X.Y.Z asked for (no "v", no pre-release)
@@ -11,9 +12,10 @@
 #   GITHUB_EVENT_NAME  must be workflow_dispatch
 #   GITHUB_REF         must be refs/heads/main
 #   GITHUB_SHA         the commit the run was dispatched on: must be SHA
-#   GITHUB_ACTOR_ID    who dispatched: must be OWNER_ACTOR_ID
+#   GITHUB_ACTOR_ID    who dispatched: must be one of RELEASE_ACTOR_IDS
 #   GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR  (runner defaults) must match: no re-run by others
-#   OWNER_ACTOR_ID     numeric id of the owner
+#   RELEASE_ACTOR_IDS  numeric actor ids allowed to dispatch a release, separated by spaces or
+#                      newlines (the owner, and the bot that dispatches for the owner to approve)
 #   REQUIRED_CHECKS    check names that must have passed on the PR head, one per line
 #   CI_WORKFLOW        path of the CI workflow that runs them (.github/workflows/ci.yml)
 # Optional: GH (gh command), NOTES_DIR (default docs/releases), CHECKS_APP_ID (default 15368,
@@ -32,24 +34,33 @@ fail() {
 }
 
 for v in VERSION SHA GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_REF GITHUB_SHA GITHUB_ACTOR_ID \
-  OWNER_ACTOR_ID REQUIRED_CHECKS CI_WORKFLOW; do
+  RELEASE_ACTOR_IDS REQUIRED_CHECKS CI_WORKFLOW; do
   [[ -n "${!v:-}" ]] || fail "$v is empty"
 done
 
 [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
   fail "version must be X.Y.Z (got '$VERSION')"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail "sha must be a full 40-character commit SHA"
-[[ "$OWNER_ACTOR_ID" =~ ^[0-9]+$ ]] || fail "OWNER_ACTOR_ID must be numeric"
+read -r -d '' -a actor_ids <<<"$RELEASE_ACTOR_IDS" || true
+[[ ${#actor_ids[@]} -gt 0 ]] || fail "RELEASE_ACTOR_IDS is empty"
+for id in "${actor_ids[@]}"; do
+  [[ "$id" =~ ^[0-9]+$ ]] || fail "RELEASE_ACTOR_IDS must be numeric actor ids (got '$id')"
+done
 tag="v$VERSION"
 repo="$GITHUB_REPOSITORY"
 
-# 1. Who, how and from where: only the owner, by hand, from main, on the exact commit.
+# 1. Who, how and from where: only an allowed actor (numeric id, so a renamed account cannot take
+#    over), dispatched from main, on the exact commit.
 [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || fail "only workflow_dispatch can release"
 [[ "$GITHUB_REF" == refs/heads/main ]] || fail "dispatch it from main (got $GITHUB_REF)"
-[[ "$GITHUB_ACTOR_ID" == "$OWNER_ACTOR_ID" ]] || fail "only the owner can release"
+allowed=false
+for id in "${actor_ids[@]}"; do
+  [[ "$GITHUB_ACTOR_ID" == "$id" ]] && allowed=true
+done
+[[ "$allowed" == true ]] || fail "actor id $GITHUB_ACTOR_ID is not in RELEASE_ACTOR_IDS"
 # A re-run keeps the original actor; GITHUB_TRIGGERING_ACTOR is who pressed re-run.
 [[ -n "${GITHUB_ACTOR:-}" && "${GITHUB_TRIGGERING_ACTOR:-}" == "$GITHUB_ACTOR" ]] ||
-  fail "only the owner can run or re-run a release"
+  fail "a re-run must be triggered by the same actor that dispatched the release"
 [[ "$GITHUB_SHA" == "$SHA" ]] || fail "main moved: the run is on $GITHUB_SHA, not on $SHA"
 
 # 2. SHA is still the head of main (main only moves through tested PRs).
