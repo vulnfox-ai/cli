@@ -316,6 +316,13 @@ func TestTodayBranches(t *testing.T) {
 				map[string]any{"id": "st9", "uploaded": "2099-12-30T09:00:00+00:00"}, map[string]any{"name": " "}, "st-bad"}
 			d["act"].([]any)[0].(map[string]any)["stacks"] = []any{"bad", map[string]any{}}
 		}, []string{"In st9 (scan of Dec 30) and 4 more at"}, []string{"In (scan", "st9 (scan of Dec 30),", "st-bad"}},
+		// An upload date that does not parse drops the parentheses, not the stack, and does not
+		// shift the dates of the stacks after it.
+		{"unparseable upload date", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["stacks"] = []any{
+				map[string]any{"name": "web", "uploaded": "n/a"},
+				map[string]any{"name": "api", "uploaded": "2099-12-28T09:00:00+00:00"}}
+		}, []string{"In web, api (scan of Dec 28)"}, []string{"(scan of —)", "web (", "()"}},
 		{"row without head", func(d map[string]any) {
 			w := d["watch"].([]any)[0].(map[string]any)
 			delete(w, "id")
@@ -462,6 +469,13 @@ func TestTodayEmptyGuardSeesEverySection(t *testing.T) {
 		"week_more":   func(d map[string]any) { d["week_more"] = 2 },
 		"watch_more":  func(d map[string]any) { d["watch_more"] = 2 },
 		"rest":        func(d map[string]any) { d["counts"] = map[string]any{"rest": map[string]any{"low": 1}} },
+		"rest_possible": func(d map[string]any) {
+			d["counts"] = map[string]any{"rest": map[string]any{"possible": 1}}
+		},
+		// The figures line prints counts.kev/changed/week even with every list empty.
+		"counts_kev":     func(d map[string]any) { d["counts"] = map[string]any{"kev": 1} },
+		"counts_changed": func(d map[string]any) { d["counts"] = map[string]any{"changed": 2} },
+		"counts_week":    func(d map[string]any) { d["counts"] = map[string]any{"week": 3} },
 	}
 	for name, edit := range only {
 		t.Run(name, func(t *testing.T) {

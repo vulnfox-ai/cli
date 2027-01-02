@@ -205,8 +205,9 @@ func rows(d map[string]any, k string) []map[string]any {
 
 // todayEmpty says whether the answer has nothing the panel would render, so the onboarding text
 // can stand in for it. It looks at every section the panel prints (stacks, failed stacks, the
-// act/week/watch rows and their "N more", the watchlist size and the rest counts): an account
-// with a finding in `act` or `week` is never told it has nothing, even if `stacks` came back empty.
+// act/week/watch rows and their "N more", the watchlist size, the figures line's kev/changed/week
+// counts and the rest counts): an account with a finding in `act` or `week`, or with a non-zero
+// figure, is never told it has nothing, even if `stacks` and every list came back empty.
 func todayEmpty(d map[string]any) bool {
 	if len(list(d, "stacks")) > 0 || len(list(d, "failed")) > 0 {
 		return false
@@ -221,8 +222,14 @@ func todayEmpty(d map[string]any) bool {
 			return false
 		}
 	}
-	rest := obj(obj(d, "counts"), "rest")
-	for _, k := range []string{"medium", "low", "unknown"} {
+	counts := obj(d, "counts")
+	for _, k := range []string{"kev", "changed", "week"} {
+		if intOf(counts, k) > 0 {
+			return false
+		}
+	}
+	rest := obj(counts, "rest")
+	for _, k := range []string{"medium", "low", "unknown", "possible"} {
 		if intOf(rest, k) > 0 {
 			return false
 		}
@@ -482,8 +489,14 @@ func (a *app) where(stacks []any) {
 			n = ui.Clean(str(m, "id"))
 		}
 		if n != "" {
+			// A date that does not parse is left out, not printed as «(scan of —)»: the same
+			// criterion as kev_due and notified. names and dates stay one-to-one ("" = no date).
+			date := ""
+			if t := parseTime(str(m, "uploaded")); !t.IsZero() {
+				date = fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(t, l))
+			}
 			names = append(names, n)
-			dates = append(dates, fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)))
+			dates = append(dates, date)
 		}
 	}
 	if len(names) == 0 {
@@ -491,7 +504,10 @@ func (a *app) where(stacks []any) {
 	}
 	parts := make([]string, 0, len(names))
 	for i, n := range names {
-		part := fmt.Sprintf("%s (%s)", n, dates[i])
+		part := n
+		if dates[i] != "" {
+			part = fmt.Sprintf("%s (%s)", n, dates[i])
+		}
 		if i == 0 {
 			part = ui.T(l, "td.in_stacks") + " " + part
 		}
@@ -513,8 +529,9 @@ func intOf(m map[string]any, k string) int {
 func strs(l []any) []string {
 	out := make([]string, 0, len(l))
 	for _, v := range l {
-		if s, _ := v.(string); ui.Clean(s) != "" {
-			out = append(out, ui.Clean(s))
+		s, _ := v.(string)
+		if c := ui.Clean(s); c != "" {
+			out = append(out, c)
 		}
 	}
 	return out
