@@ -243,13 +243,16 @@ func T(lang, key string) string {
 	return key
 }
 
-// SevLabel is the translated severity label ("-" when unknown).
+// SevNone is what SevLabel returns when there is no severity to show.
+const SevNone = "-"
+
+// SevLabel is the translated severity label (SevNone when there is none).
 func SevLabel(lang, sev string) string {
 	switch sev {
 	case "critical", "high", "medium", "low", "malicious":
 		return T(lang, sev)
 	case "", "none":
-		return "-"
+		return SevNone
 	}
 	return T(lang, "unknown")
 }

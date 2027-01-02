@@ -1,0 +1,465 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// todayDoc is a synthetic GET /v1/today with the shape of vt.today.build: invented
+// packages, CVEs and stacks (no real data).
+func todayDoc() map[string]any {
+	api := map[string]any{"id": "st1", "name": "api", "uploaded": "2099-12-28T10:00:00+00:00"}
+	web := map[string]any{"id": "st2", "name": "web\x1b[2J", "uploaded": "2099-12-30T09:00:00+00:00"}
+	return map[string]any{
+		"generated":       "2099-12-31T14:05:00+00:00",
+		"stacks":          []any{web, api},
+		"oldest_analysis": "2099-12-28T10:00:00+00:00",
+		"newest_analysis": "2099-12-30T09:00:00+00:00",
+		"watch_count":     2,
+		"failed":          []any{},
+		"counts": map[string]any{"affected": 6, "act": 2, "week": 3, "week_pkgs": 1, "kev": 1,
+			"malicious": 1, "critical_noauth": 0, "changed": 1,
+			"rest":  map[string]any{"medium": 2, "low": 1, "unknown": 0, "possible": 0},
+			"stale": 1, "watch": 1},
+		"refresh": map[string]any{"asked": 5, "wanted": 6, "max": 300},
+		"act": []any{
+			map[string]any{"id": "MAL-2099-1", "ecosystem": "npm", "name": "evil-pkg", "version": "1.0.0",
+				"tier": 1, "malicious": true, "sev": "malicious", "fixes": []any{}, "possible": "none",
+				"why": []any{"malicious"}, "changed": []any{}, "stacks": []any{api}},
+			map[string]any{"id": "CVE-2099-0001", "ecosystem": "npm", "name": "acme-lib", "version": "2.0.0",
+				"tier": 2, "kev": true, "kev_due": "2100-01-15", "sev": "critical", "cvss": 9.8,
+				"title": map[string]any{"en": "Remote code execution in acme-lib", "es": "Ejecución remota en acme-lib"},
+				"fixes": []any{"2.0.5"}, "upgrade": "npm install acme-lib@2.0.5", "possible": "some",
+				"why": []any{"kev", "rw", "noauth", "critical"}, "changed": []any{"kev"}, "stale": true,
+				"notified": "2099-12-31T08:00:00+00:00", "stacks": []any{web, api}},
+		},
+		"act_more": 4,
+		"week": []any{map[string]any{"ecosystem": "PyPI", "name": "widget", "version": "1.2.0", "tier": 4,
+			"count": 3, "ids": []any{"CVE-2099-0002", "CVE-2099-0003"}, "sev": map[string]any{"critical": 1, "high": 2},
+			"fix": "1.4.0", "fixes": []any{}, "upgrade": "pip install widget==1.4.0", "unfixed": 1, "possible": 0,
+			"changed": []any{}, "stale": 0, "stacks": []any{api}}},
+		"week_more":  0,
+		"watch":      []any{map[string]any{"id": "CVE-2099-0009", "known": true, "kev": false, "sev": "high", "cvss": 8.1, "notified": "2099-12-29T12:00:00+00:00", "labels": []any{"Acme"}, "why": []any{}}},
+		"watch_more": 0,
+		"watch_days": 7,
+	}
+}
+
+func todayServer(t *testing.T, doc map[string]any, hits *int) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits++
+		if r.URL.Path != "/v1/today" || r.Method != "GET" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		if r.Header.Get("Authorization") == "" && r.Header.Get("X-Api-Key") == "" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(doc)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1"
+}
+
+func runToday(t *testing.T, base string, key bool, args ...string) (string, error) {
+	t.Helper()
+	return runTodayWidth(t, base, key, 0, args...)
+}
+
+// runTodayWidth is runToday on a terminal of the given columns (0 = the default width).
+func runTodayWidth(t *testing.T, base string, key bool, width int, args ...string) (string, error) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	e := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "VULNFOX_API": base, "LANG": "en_US.UTF-8"}
+	if key {
+		e["VULNFOX_KEY"] = testKey
+	}
+	root := NewRoot(Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, Width: width, Getenv: func(k string) string { return e[k] }})
+	root.SetArgs(append([]string{"today"}, args...))
+	err := root.Execute()
+	return out.String(), err
+}
+
+// flat joins the output's words with single spaces, so an assertion doesn't depend on where the
+// terminal width breaks a line.
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func TestTodayEnglish(t *testing.T) {
+	hits := 0
+	out, err := runToday(t, todayServer(t, todayDoc(), &hits), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"What affects you today",
+		"Data freshness",
+		"KEV, EPSS and CVSS: today's data, Dec 31 14:05 UTC",
+		"1 finding was left out of the refresh",
+		"Versions and fixes: from the scan of Dec 28 to Dec 30 (oldest, 3 days ago)",
+		"If you already upgraded, upload it again.",
+		"Act today 2 · In KEV 1 · Changed since the scan 1 · This week 3",
+		"MALICIOUS · MAL-2099-1",
+		"Remove it and check the machine",
+		"KEV · Critical 9.8 · Ransomware · No authentication · CVE-2099-0001 · added to KEV after the scan",
+		"Remote code execution in acme-lib",
+		"acme-lib@2.0.0 · npm · possible in some stacks · CISA due Jan 15 · data from the scan · alerted on Dec 31",
+		"Safe version: 2.0.5",
+		"npm install acme-lib@2.0.5",
+		"In web [2J (scan of Dec 30), api (scan of Dec 28)",
+		"and 4 more at",
+		"This week (3)",
+		"Critical 1 · High 2 · widget@1.2.0 · PyPI",
+		"3 findings: CVE-2099-0002, CVE-2099-0003 and 1 more",
+		"Safe version: 1.4.0",
+		"1 without a reported fix",
+		"Also: 2 medium · 1 low.",
+		"Watchlist alerts (1)",
+		"High 8.1 · CVE-2099-0009",
+		"for Acme · alerted on Dec 29",
+		"check whether you use it",
+		"st1 api · scan of Dec 28 · 0 components",
+		"/en/app/",
+	} {
+		if !strings.Contains(flat(out), want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	// Today's data goes before the findings, and no invented metrics.
+	if strings.Index(out, "Data freshness") > strings.Index(out, "MAL-2099-1") {
+		t.Errorf("freshness must come first:\n%s", out)
+	}
+	for _, bad := range []string{"\x1b", "risk", "MTTR", "trend", "Partial", "Nothing urgent"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unexpected %q in\n%s", bad, out)
+		}
+	}
+}
+
+func TestTodaySpanish(t *testing.T) {
+	hits := 0
+	out, err := runToday(t, todayServer(t, todayDoc(), &hits), true, "--lang", "es")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Qué te afecta hoy",
+		"KEV, EPSS y CVSS: datos de hoy, 31/12 14:05 UTC",
+		"Versiones y correcciones: del análisis del 28/12 al 30/12 (el más viejo, hace 3 días)",
+		"Ejecución remota en acme-lib",
+		"plazo de CISA 15/01",
+		"entró al KEV después del análisis",
+		"Esta semana (3)",
+		"3 hallazgos: CVE-2099-0002, CVE-2099-0003 y 1 más",
+		"Versión segura: 1.4.0",
+		"En web [2J (análisis del 30/12), api (análisis del 28/12)",
+		"/es/app/",
+	} {
+		if !strings.Contains(flat(out), want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}
+
+// A stack whose detail failed: say "partial results" first, and never "nothing urgent" as clean.
+func TestTodayPartialNeverNothing(t *testing.T) {
+	d := todayDoc()
+	d["failed"] = []any{map[string]any{"id": "st3", "name": "billing", "uploaded": "2099-12-01T00:00:00+00:00"}}
+	d["act"], d["act_more"], d["week"] = []any{}, 0, []any{}
+	d["counts"].(map[string]any)["act"] = 0
+	hits := 0
+	out, err := runToday(t, todayServer(t, d, &hits), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Partial results: we couldn't load the findings of billing.") {
+		t.Errorf("no partial warning in\n%s", out)
+	}
+	if strings.Index(out, "Partial results") > strings.Index(out, "Data freshness") {
+		t.Errorf("partial warning must go first:\n%s", out)
+	}
+	if strings.Contains(out, "Nothing urgent today") || !strings.Contains(flat(out), "With partial results") {
+		t.Errorf("partial results shown as clean:\n%s", out)
+	}
+}
+
+// Every stack failed and nothing else came back: that is a partial result, not an empty account.
+func TestTodayPartialNotEmptyAccount(t *testing.T) {
+	d := map[string]any{"generated": "2099-12-31T14:05:00+00:00", "stacks": []any{}, "watch": []any{},
+		"watch_count": 0, "counts": map[string]any{}, "act": []any{}, "week": []any{}, "watch_days": 7,
+		"failed": []any{map[string]any{"id": "st3", "name": "billing"}}}
+	hits := 0
+	out, err := runToday(t, todayServer(t, d, &hits), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := flat(out)
+	for _, bad := range []string{"no stacks and follows nothing", "Nothing urgent today", "No stacks: you only see"} {
+		if strings.Contains(f, bad) {
+			t.Errorf("partial result shown as clean (%q):\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{"Partial results: we couldn't load the findings of billing.", "With partial results"} {
+		if !strings.Contains(f, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}
+
+// TestTodayBranches covers the renderer's fallbacks with small synthetic documents: each case
+// changes todayDoc (or builds one) and lists what must and must not show.
+func TestTodayBranches(t *testing.T) {
+	cases := []struct {
+		name      string
+		edit      func(d map[string]any)
+		want, not []string
+	}{
+		{"watch quiet", func(d map[string]any) { d["watch"] = []any{} },
+			[]string{"Nothing new from what you follow in the last 7 days."}, []string{"Watchlist alerts"}},
+		{"watch only", func(d map[string]any) {
+			d["stacks"], d["act"], d["week"], d["failed"] = []any{}, []any{}, []any{}, []any{}
+			d["act_more"] = 0
+		}, []string{"Versions and fixes: —", "No stacks: you only see what your watchlist alerted.", "Watchlist alerts (1)"},
+			[]string{"Act today (", "Your stacks"}},
+		{"nothing urgent", func(d map[string]any) { d["act"], d["act_more"] = []any{}, 0 },
+			[]string{"Nothing urgent today"}, []string{"With partial results", "Partial results"}},
+		{"nothing urgent, partial", func(d map[string]any) {
+			d["act"], d["act_more"] = []any{}, 0
+			d["failed"] = []any{map[string]any{"id": "st3"}}
+		}, []string{"we couldn't load the findings of st3.", "With partial results"}, []string{"Nothing urgent today"}},
+		{"failed without name or id", func(d map[string]any) {
+			d["failed"] = []any{map[string]any{}, "st9", map[string]any{"name": " "}}
+		}, []string{"we couldn't load the findings of 3 stacks."}, []string{"findings of ."}},
+		{"failed: named and unnamed", func(d map[string]any) {
+			d["failed"] = []any{map[string]any{"name": "billing"}, map[string]any{}}
+		}, []string{"we couldn't load the findings of billing and 1 more stack."}, []string{"findings of billing."}},
+		{"row without package", func(d map[string]any) {
+			r := d["act"].([]any)[1].(map[string]any)
+			delete(r, "name")
+			delete(r, "version")
+			w := d["week"].([]any)[0].(map[string]any)
+			delete(w, "version")
+		}, []string{"Remote code execution in acme-lib npm · possible", "High 2 · widget · PyPI"}, []string{"@ ·", "@2.0.0", "widget@"}},
+		{"fixed in, no ids", func(d map[string]any) {
+			w := d["week"].([]any)[0].(map[string]any)
+			w["fix"], w["fixes"], w["ids"], w["possible"] = "", []any{"1.3.0", "1.4.0"}, []any{}, "all"
+		}, []string{"3 findings · possible", "Fixed in 1.3.0 / 1.4.0"}, []string{"findings:", "and 3 more", "Safe version: 1.4.0"}},
+		{"possible all vs count", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["possible"] = "all"
+			d["week"].([]any)[0].(map[string]any)["possible"] = 2
+		}, []string{"acme-lib@2.0.0 · npm · possible · CISA", "and 1 more · possible 2"}, []string{"possible in some stacks"}},
+		{"possible as a count on a finding", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["possible"] = 1
+		}, []string{"acme-lib@2.0.0 · npm · possible 1 · CISA"}, nil},
+		{"malformed rows and no generated", func(d map[string]any) {
+			delete(d, "generated")
+			d["act"] = append(d["act"].([]any), "CVE-2099-9999", 42)
+			d["week"] = append(d["week"].([]any), nil)
+			d["watch"] = append(d["watch"].([]any), "x")
+			d["stacks"] = append(d["stacks"].([]any), "st-bad")
+			d["act"].([]any)[0].(map[string]any)["stacks"] = []any{"bad", d["stacks"].([]any)[1]}
+		}, []string{"KEV, EPSS and CVSS: —", "MAL-2099-1", "widget@1.2.0", "where it was installed In api (scan of Dec 28) KEV"},
+			[]string{"00:00 UTC", "CVE-2099-9999", "ago)", "· scan of — ·", "In (scan"}},
+		{"scans a year apart", func(d map[string]any) {
+			d["oldest_analysis"], d["newest_analysis"] = "2098-12-30T09:00:00+00:00", "2099-12-30T09:00:00+00:00"
+		}, []string{"from the scan of Dec 30 to Dec 30 (oldest, 366 days ago)"}, nil},
+		// The site reads the date of the ISO string as written (its own zone), not in UTC: at
+		// 23:30 in -05:00 it is already the next day in UTC, and the CLI must not show that.
+		{"dates in their own zone", func(d map[string]any) {
+			d["oldest_analysis"] = "2099-12-30T22:00:00-05:00"
+			d["stacks"].([]any)[1].(map[string]any)["uploaded"] = "2099-12-28T23:30:00-05:00"
+		}, []string{"from the scan of Dec 30 (1 day ago)", "st1 api · scan of Dec 28 ·", "api (scan of Dec 28)"},
+			[]string{"Dec 31 (", "scan of Dec 29", "oldest,"}},
+		{"one component", func(d map[string]any) {
+			d["stacks"].([]any)[1].(map[string]any)["components"] = 1
+		}, []string{"st1 api · scan of Dec 28 · 1 component"}, []string{"1 components"}},
+		// A title with terminal control codes is cleaned by text() like every other field.
+		{"title with control codes", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["title"] = map[string]any{"en": "Remote\x1b[2J code execution"}
+		}, []string{"code execution"}, []string{"\x1b"}},
+		{"row without id", func(d map[string]any) {
+			delete(d["watch"].([]any)[0].(map[string]any), "id")
+		}, []string{"High 8.1 for Acme"}, []string{"High 8.1 ·"}},
+		{"same day", func(d map[string]any) {
+			d["oldest_analysis"], d["newest_analysis"] = "2099-12-30T01:00:00+00:00", "2099-12-30T23:00:00+00:00"
+		}, []string{"from the scan of Dec 30 (1 day ago)"}, []string{"oldest,"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := todayDoc()
+			c.edit(d)
+			hits := 0
+			out, err := runToday(t, todayServer(t, d, &hits), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := flat(out)
+			for _, w := range c.want {
+				if !strings.Contains(f, w) {
+					t.Errorf("missing %q in\n%s", w, out)
+				}
+			}
+			for _, n := range c.not {
+				if strings.Contains(f, n) {
+					t.Errorf("unexpected %q in\n%s", n, out)
+				}
+			}
+		})
+	}
+}
+
+// On a narrow terminal the long lines (flags, package info, stacks, the empty account's
+// commands) wrap between their parts instead of running past the width.
+func TestTodayNarrow(t *testing.T) {
+	d := todayDoc()
+	r := d["act"].([]any)[1].(map[string]any)
+	r["why"] = []any{"kev", "rw", "epss", "noauth"}
+	r["changed"] = []any{"kev", "sev"}
+	empty := map[string]any{"generated": "2099-12-31T14:05:00+00:00", "stacks": []any{}, "watch": []any{},
+		"watch_count": 0, "failed": []any{}, "counts": map[string]any{}, "act": []any{}, "week": []any{}}
+	for _, lang := range []string{"en", "es"} {
+		for name, doc := range map[string]map[string]any{"panel": d, "empty": empty} {
+			hits := 0
+			out, err := runTodayWidth(t, todayServer(t, doc, &hits), true, 60, "--lang", lang)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ln := range strings.Split(out, "\n") {
+				if strings.Contains(ln, "http") {
+					continue // a URL doesn't break
+				}
+				if n := visibleLen(ln); n > 60 {
+					t.Errorf("%s/%s: line of %d columns:\n%s", lang, name, n, ln)
+				}
+			}
+		}
+	}
+	// Lines break between flags, never inside one; a broken line ends in the separator.
+	hits := 0
+	out, _ := runTodayWidth(t, todayServer(t, d, &hits), true, 60)
+	for _, flag := range []string{"No authentication", "added to KEV after the scan", "severity went up after the scan"} {
+		if !strings.Contains(out, flag) {
+			t.Errorf("flag %q split across lines:\n%s", flag, out)
+		}
+	}
+	if !strings.Contains(out, "KEV · Critical 9.8 · Ransomware · High EPSS ·\n    No authentication") {
+		t.Errorf("flags line does not break at a separator:\n%s", out)
+	}
+}
+
+// packLine never goes past w, counting the " ·" a broken line ends with, and skips parts that
+// take no column (a Bold of an empty id is only color codes).
+func TestPackLine(t *testing.T) {
+	bold := func(s string) string { return "\x1b[1m" + s + "\x1b[0m" }
+	cases := []struct {
+		name  string
+		parts []string
+		w     int
+		want  string
+	}{
+		// "  aaaa · bbbb" is exactly 13: without the trailing separator in the count, "bbbb"
+		// stays and the break writes " ·" at columns 14-15.
+		{"separator at the edge", []string{"aaaa", "bbbb", "cccc"}, 13, "  aaaa ·\n    bbbb ·\n    cccc"},
+		{"last part fills the line", []string{"aaaa", "bbbb"}, 13, "  aaaa · bbbb"},
+		{"color-only part", []string{"High", bold(""), "x"}, 40, "  High · x"},
+		{"empty part", []string{"", "a", ""}, 40, "  a"},
+		// After a break, a part of 15-16 columns leaves no room at w=20 for the " ·" of the
+		// next break (4 of cont + 15 + 2 = 21): that line must break without it.
+		{"full line after a break", []string{"aa", strings.Repeat("p", 15), "c"}, 20, "  aa ·\n    " + strings.Repeat("p", 15) + "\n    c"},
+		{"full line after a break, edge", []string{"aa", strings.Repeat("p", 16), "c"}, 20, "  aa ·\n    " + strings.Repeat("p", 16) + "\n    c"},
+		{"one column left for the separator", []string{"aa", strings.Repeat("p", 14), "c"}, 20, "  aa ·\n    " + strings.Repeat("p", 14) + " ·\n    c"},
+	}
+	for _, c := range cases {
+		got := packLine(c.parts, " · ", c.w, "  ", "    ")
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		for _, ln := range strings.Split(got, "\n") {
+			if n := visibleLen(ln); n > c.w {
+				t.Errorf("%s: line of %d columns > %d: %q", c.name, n, c.w, ln)
+			}
+		}
+	}
+}
+
+func TestTodayEmptyAccount(t *testing.T) {
+	d := map[string]any{"generated": "2099-12-31T14:05:00+00:00", "stacks": []any{}, "watch": []any{},
+		"watch_count": 0, "failed": []any{}, "counts": map[string]any{}, "act": []any{}, "week": []any{}, "watch_days": 7}
+	hits := 0
+	out, err := runToday(t, todayServer(t, d, &hits), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"no stacks and follows nothing", "vulnfox stack upload package-lock.json", "vulnfox scan", "vulnfox watch add"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Act today") {
+		t.Errorf("empty account shows the panel:\n%s", out)
+	}
+}
+
+func TestTodayNeedsKeyAndJSON(t *testing.T) {
+	hits := 0
+	base := todayServer(t, todayDoc(), &hits)
+	_, err := runToday(t, base, false)
+	if err == nil || !strings.Contains(err.Error(), "vulnfox auth login") || hits != 0 {
+		t.Fatalf("want the no-key message without a request, got %v (hits %d)", err, hits)
+	}
+	_, err = runToday(t, base, false, "--lang", "es")
+	if err == nil || !strings.Contains(err.Error(), "Sin key.") {
+		t.Fatalf("want the Spanish no-key message, got %v", err)
+	}
+	out, err := runToday(t, base, true, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got["oldest_analysis"] != "2099-12-28T10:00:00+00:00" {
+		t.Fatalf("--json is not the raw answer: %v\n%s", err, out)
+	}
+	// Finding titles (advisories, AI) travel under "untrusted", never at the top of a row.
+	act := got["act"].([]any)[1].(map[string]any)
+	if _, ok := act["title"]; ok {
+		t.Errorf("act row keeps a bare title: %v", act)
+	}
+	if un, _ := act["untrusted"].(map[string]any); un == nil || un["title"].(map[string]any)["en"] != "Remote code execution in acme-lib" {
+		t.Errorf("act title not under untrusted: %v", act)
+	}
+	if _, ok := got["act"].([]any)[0].(map[string]any)["untrusted"]; ok {
+		t.Errorf("a row without title gets an untrusted envelope")
+	}
+}
+
+// untrustedToday covers the three places a finding title can come: act, watch (even null) and
+// the top finding of a week row.
+func TestUntrustedToday(t *testing.T) {
+	d := todayDoc()
+	// The server's own envelope is kept, and the title goes inside it.
+	d["act"].([]any)[1].(map[string]any)["untrusted"] = map[string]any{"note": "x"}
+	d["watch"].([]any)[0].(map[string]any)["title"] = nil
+	d["week"].([]any)[0].(map[string]any)["top"] = map[string]any{"id": "CVE-2099-0002", "title": "Bad\x1b[2J"}
+	untrustedToday(d)
+	watch := d["watch"].([]any)[0].(map[string]any)
+	if _, ok := watch["title"]; ok || watch["untrusted"].(map[string]any)["title"] != nil {
+		t.Errorf("watch row: %v", watch)
+	}
+	act := d["act"].([]any)[1].(map[string]any)["untrusted"].(map[string]any)
+	if act["note"] != "x" || act["title"] == nil {
+		t.Errorf("act envelope: %v", act)
+	}
+	if _, ok := d["act"].([]any)[0].(map[string]any)["untrusted"]; ok {
+		t.Errorf("a row without title got an envelope")
+	}
+	top := d["week"].([]any)[0].(map[string]any)["top"].(map[string]any)
+	if _, ok := top["title"]; ok || top["untrusted"].(map[string]any)["title"] != "Bad\x1b[2J" || top["id"] != "CVE-2099-0002" {
+		t.Errorf("week top: %v", top)
+	}
+}

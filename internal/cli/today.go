@@ -1,0 +1,628 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/vulnfox-ai/cli/internal/ui"
+)
+
+// todayCmd is the «Today» panel of /app/ in the terminal: GET /v1/today (vt.today in the
+// backend, the same response the web panel uses). The CLI only prints what the backend sends:
+// no aggregated risk, MTTR or trends.
+//
+// There is no anonymous version: the panel is about the account's stacks and watchlist, so it
+// asks for a key with the same message as the other account commands. An empty account gets
+// how to upload a lockfile instead of the web's sample (GET /today/sample): in a terminal the
+// lockfile is right there and `vulnfox scan` gives real results without saving anything.
+func (a *app) todayCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "today",
+		Short: "What affects you today: your stacks and watchlist by real priority (needs a key)",
+		Long: "What affects you today: the same as «Today» in /app/. Your stacks and your watchlist, sorted by real " +
+			"priority (malicious packages, KEV, EPSS, severity, no authentication).\n\n" +
+			"KEV, EPSS and CVSS are today's data; installed versions and fixes come from each stack's scan (the date is " +
+			"printed at the top). If you already upgraded, upload the file again with `vulnfox stack upload`.\n\n" +
+			"It does not scan or save anything, and counts as one request against your key's quota.\n\n" +
+			"--json prints the GET /v1/today answer with one change: finding titles come from advisories and AI, so " +
+			"they are moved under \"untrusted\" (untrusted.title on act and watch rows, top.untrusted.title on week rows).",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return a.today() },
+	}
+}
+
+func (a *app) today() error {
+	c, err := a.keyed()
+	if err != nil {
+		return err
+	}
+	var d map[string]any
+	if err := c.Get(ctx(), "/today", nil, &d); err != nil {
+		return a.explain(err)
+	}
+	if a.json {
+		return a.raw(untrustedToday(d))
+	}
+	l, p, w := a.lang, a.painter(), a.wrapWidth()
+	stacks, watch := list(d, "stacks"), list(d, "watch")
+	watchCount := intOf(d, "watch_count")
+	// A stack whose findings failed to load is not an empty account: checking `failed` here too
+	// keeps a partial result from ever reading as "you have nothing" (TestTodayPartialNeverNothing).
+	failed := list(d, "failed")
+	if len(stacks) == 0 && len(watch) == 0 && watchCount == 0 && len(failed) == 0 {
+		a.printf("%s\n\n%s\n%s\n", p.Bold(ui.T(l, "td.title")), wrap(ui.T(l, "td.empty"), w), wrapBlock(ui.T(l, "td.empty_how"), w))
+		a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
+		return nil
+	}
+	counts := obj(d, "counts")
+	a.printf("%s\n%s\n", p.Bold(ui.T(l, "td.title")), p.Dim(wrap(ui.T(l, "td.note"), w)))
+
+	// Partial results go first: below them, an empty list does not mean "nothing".
+	if len(failed) > 0 {
+		a.printf("\n%s\n", p.Sev("critical", wrap(partialText(l, failed), w)))
+	}
+
+	// The header that matters most: today's data against the versions of the scan. Without a
+	// usable `generated` there is no time to show: "—" instead of an invented midnight.
+	// The line says UTC, so date and time are both shown in UTC (the backend sends +00:00).
+	gen := parseTime(str(d, "generated"))
+	a.printf("\n%s\n", p.Bold(ui.T(l, "td.fresh")))
+	if !gen.IsZero() {
+		a.printf("%s\n", hang(ui.T(l, "td.live_k")+": "+fmt.Sprintf(ui.T(l, "td.live_v"), ddmm(gen.UTC(), l), gen.UTC().Format("15:04")), w, "  ", "    "))
+	} else {
+		a.printf("  %s: —\n", ui.T(l, "td.live_k"))
+	}
+	if n := intOf(counts, "stale"); n > 0 {
+		a.printf("%s\n", p.Dim(hang(plural(l, "td.stale", n), w, "    ", "    ")))
+	} else {
+		a.printf("%s\n", p.Dim(hang(ui.T(l, "td.live_p"), w, "    ", "    ")))
+	}
+	if len(stacks) > 0 {
+		from, to := parseTime(str(d, "oldest_analysis")), parseTime(str(d, "newest_analysis"))
+		same := sameDay(from, to)
+		when := ddmm(from, l)
+		if !same {
+			when = fmt.Sprintf(ui.T(l, "td.range"), ddmm(from, l), ddmm(to, l))
+		}
+		snap := fmt.Sprintf(ui.T(l, "td.snap_v"), when)
+		if ago := daysAgo(l, from, gen); ago != "" {
+			if !same {
+				ago = ui.T(l, "td.oldest") + " " + ago
+			}
+			snap += " (" + ago + ")"
+		}
+		a.printf("%s\n", hang(ui.T(l, "td.snap_k")+": "+snap, w, "  ", "    "))
+		a.printf("%s\n", p.Dim(hang(ui.T(l, "td.snap_p"), w, "    ", "    ")))
+	} else {
+		a.printf("  %s: —\n", ui.T(l, "td.snap_k"))
+		if len(failed) == 0 {
+			// With failed stacks "you only see your watchlist" would be false: the warning above says why.
+			a.printf("%s\n", p.Dim(hang(ui.T(l, "td.no_stacks"), w, "    ", "    ")))
+		}
+	}
+
+	// Figures: only the backend's counts.
+	a.printf("\n%s\n", packLine([]string{
+		fmt.Sprintf("%s %d", ui.T(l, "td.fig_act"), intOf(counts, "act")),
+		fmt.Sprintf("%s %d", ui.T(l, "td.fig_kev"), intOf(counts, "kev")),
+		fmt.Sprintf("%s %d", ui.T(l, "td.fig_changed"), intOf(counts, "changed")),
+		fmt.Sprintf("%s %d", ui.T(l, "td.fig_week"), intOf(counts, "week")),
+	}, " · ", w, "", ""))
+
+	// Act today.
+	act := list(d, "act")
+	if len(stacks) > 0 || len(act) > 0 || len(failed) > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.act_h")+fmt.Sprintf(" (%d)", intOf(counts, "act"))), p.Dim(wrap(ui.T(l, "td.act_help"), w)))
+		if len(act) == 0 {
+			key := "td.act_none"
+			if len(failed) > 0 {
+				key = "td.act_none_partial"
+			}
+			a.printf("%s\n", hang(ui.T(l, key), w, "  ", "  "))
+		}
+		for _, r := range act {
+			if m, ok := r.(map[string]any); ok {
+				a.todayRow(m, false)
+			}
+		}
+		a.more(l, intOf(d, "act_more"))
+	}
+
+	// This week, by package.
+	if week := list(d, "week"); len(week) > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.week_h")+fmt.Sprintf(" (%d)", intOf(counts, "week"))), p.Dim(wrap(ui.T(l, "td.week_help"), w)))
+		for _, r := range week {
+			if m, ok := r.(map[string]any); ok {
+				a.pkgRow(m)
+			}
+		}
+		a.more(l, intOf(d, "week_more"))
+	}
+
+	// The rest, only as numbers.
+	rest, parts := obj(counts, "rest"), []string{}
+	for _, k := range []string{"medium", "low"} {
+		if n := intOf(rest, k); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, strings.ToLower(ui.SevLabel(l, k))))
+		}
+	}
+	if n := intOf(rest, "unknown"); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", n, ui.T(l, "td.rest_unknown")))
+	}
+	if len(parts) > 0 {
+		a.printf("\n%s\n", p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.rest"), strings.Join(parts, " · ")), w)))
+	}
+
+	// Watchlist: only what monitoring already alerted in the window.
+	days := intOf(d, "watch_days")
+	if len(watch) > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.wbox_h")+fmt.Sprintf(" (%d)", intOf(counts, "watch"))), p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.wbox_help"), days), w)))
+		for _, r := range watch {
+			if m, ok := r.(map[string]any); ok {
+				a.todayRow(m, true)
+			}
+		}
+		a.more(l, intOf(d, "watch_more"))
+	} else if watchCount > 0 {
+		a.printf("\n%s\n", p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.wquiet"), days), w)))
+	}
+
+	if len(stacks) > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.stacks_h")), p.Dim(wrap(ui.T(l, "td.stacks_help"), w)))
+		for _, s := range stacks {
+			m, ok := s.(map[string]any)
+			if !ok {
+				continue
+			}
+			a.printf("%s\n", packLine([]string{
+				ui.Clean(str(m, "id")) + "  " + ui.Clean(str(m, "name")),
+				fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)),
+				plural(l, "td.components", intOf(m, "components")),
+			}, " · ", w, "  ", "    "))
+		}
+	}
+	a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
+	return nil
+}
+
+// untrustedToday moves the text that comes from advisories and AI (the finding titles) under
+// "untrusted", like every other --json in the CLI (README, "Text from external sources"), so a
+// consumer that trusts the rest of the answer does not trust those: title on act and watch rows,
+// top.title on week rows. The rest is the GET /v1/today answer as is. d is changed in place.
+// An "untrusted" the server already sent is kept (the title goes inside it), and a row without a
+// title gets no envelope.
+func untrustedToday(d map[string]any) map[string]any {
+	wrap := func(m map[string]any) {
+		t, ok := m["title"]
+		if !ok {
+			return
+		}
+		delete(m, "title")
+		switch u := m["untrusted"].(type) {
+		case map[string]any:
+			u["title"] = t
+		case nil:
+			m["untrusted"] = map[string]any{"title": t}
+		default: // an unexpected shape: kept as is, next to the title
+			m["untrusted"] = map[string]any{"title": t, "server": u}
+		}
+	}
+	for _, sec := range []string{"act", "watch"} {
+		for _, r := range list(d, sec) {
+			if m, ok := r.(map[string]any); ok {
+				wrap(m)
+			}
+		}
+	}
+	for _, r := range list(d, "week") {
+		if m, ok := r.(map[string]any); ok {
+			if top, ok := m["top"].(map[string]any); ok {
+				wrap(top)
+			}
+		}
+	}
+	return d
+}
+
+// panelURL is the «Today» panel on the site, in language l.
+func (a *app) panelURL(l string) string { return a.site() + "/" + l + "/app/" }
+
+func (a *app) more(l string, n int) {
+	if n > 0 {
+		a.printf("  %s\n", a.painter().Dim(fmt.Sprintf(ui.T(l, "td.more_web"), n, a.panelURL(l))))
+	}
+}
+
+// partialText is the partial-results warning: the names of the stacks that failed (their id when
+// the name is missing), or only how many when no entry says which one it is.
+// Entries with neither are still counted: «billing and 1 more stack», never just «billing» when
+// two failed.
+func partialText(l string, failed []any) string {
+	names := make([]string, 0, len(failed))
+	for _, f := range failed {
+		m, _ := f.(map[string]any)
+		n := ui.Clean(str(m, "name"))
+		if n == "" {
+			n = ui.Clean(str(m, "id"))
+		}
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	unnamed := len(failed) - len(names)
+	switch {
+	case len(names) == 0:
+		return plural(l, "td.partial_n", len(failed))
+	case unnamed > 0:
+		key := "td.partial_more.many"
+		if unnamed == 1 {
+			key = "td.partial_more.one"
+		}
+		return fmt.Sprintf(ui.T(l, key), strings.Join(names, ", "), unnamed)
+	}
+	return fmt.Sprintf(ui.T(l, "td.partial"), strings.Join(names, ", "))
+}
+
+// pkgAt is a row's package as name@version, or whichever of the two it has (never a bare "@").
+func pkgAt(r map[string]any) string {
+	name, version := ui.Clean(str(r, "name")), ui.Clean(str(r, "version"))
+	if name != "" && version != "" {
+		return name + "@" + version
+	}
+	return name + version
+}
+
+// todayRow is one finding (or one watchlist alert): flags and severity, id and title, package,
+// what to do and where it is, with the date of each stack's scan.
+func (a *app) todayRow(r map[string]any, isWatch bool) {
+	l, p, w := a.lang, a.painter(), a.wrapWidth()
+	var head []string
+	if truthy(r["malicious"]) {
+		head = append(head, p.Sev("malicious", ui.SevLabel(l, "malicious")))
+	} else {
+		if truthy(r["kev"]) {
+			head = append(head, p.Sev("kev", "KEV"))
+		}
+		if sev := str(r, "sev"); sev != "" {
+			if s := ui.SevLabel(l, sev); s != ui.SevNone {
+				if _, ok := num(r, "cvss"); ok {
+					s += " " + cvssText(r, "cvss")
+				}
+				if str(r, "sev_source") == "osv" {
+					s += " (OSV)"
+				}
+				head = append(head, p.Sev(sev, s))
+			}
+		}
+		for _, k := range list(r, "why") {
+			if ks, _ := k.(string); ks == "rw" || ks == "epss" || ks == "noauth" {
+				head = append(head, ui.T(l, "td.why."+ks))
+			}
+		}
+	}
+	if id := ui.Clean(str(r, "id")); id != "" {
+		head = append(head, p.Bold(id))
+	}
+	for _, k := range list(r, "changed") {
+		if ks, _ := k.(string); ks == "kev" || ks == "sev" {
+			head = append(head, p.Sev("critical", ui.T(l, "td.changed."+ks)))
+		}
+	}
+	a.printf("\n%s\n", packLine(head, " · ", w, "  ", "    "))
+	if t := text(r["title"], l); t != "" {
+		a.printf("%s\n", hang(t, w, "    ", "    "))
+	}
+	var info []string
+	if isWatch {
+		if labels := strs(list(r, "labels")); len(labels) > 0 {
+			info = append(info, ui.T(l, "td.wbox_by")+" "+strings.Join(labels, ", "))
+		}
+	} else {
+		info = append(info, pkgAt(r), ui.Clean(str(r, "ecosystem")))
+		switch kind, n := possibleOf(r); {
+		case kind == possibleAll:
+			info = append(info, ui.T(l, "td.possible"))
+		case kind == possibleSome:
+			info = append(info, ui.T(l, "td.possible_some"))
+		case n > 0:
+			info = append(info, fmt.Sprintf("%s %d", ui.T(l, "td.possible"), n))
+		}
+	}
+	if truthy(r["kev"]) && str(r, "kev_due") != "" {
+		info = append(info, fmt.Sprintf(ui.T(l, "td.kev_due"), ddmm(parseTime(str(r, "kev_due")), l)))
+	}
+	if truthy(r["stale"]) {
+		info = append(info, ui.T(l, "td.row_stale"))
+	}
+	if n := str(r, "notified"); n != "" {
+		info = append(info, ui.T(l, "td.alerted_on")+" "+ddmm(parseTime(n), l))
+	}
+	if len(info) > 0 {
+		a.printf("%s\n", packLine(info, " · ", w, "    ", "      "))
+	}
+	switch fixes := strs(list(r, "fixes")); {
+	case isWatch:
+		a.printf("    %s\n", ui.T(l, "td.wbox_check"))
+	case truthy(r["malicious"]):
+		a.printf("    %s\n", p.Bold(ui.T(l, "td.remove")))
+	case len(fixes) > 0:
+		a.printf("    %s %s\n", ui.T(l, "td.safe"), p.Bold(strings.Join(fixes, " / ")))
+		if u := ui.Clean(str(r, "upgrade")); u != "" {
+			a.printf("      %s\n", u)
+		}
+	default:
+		a.printf("    %s\n", ui.T(l, "td.no_fix"))
+	}
+	if !isWatch {
+		a.where(list(r, "stacks"))
+	}
+}
+
+// pkgRow is one package of «This week»: severity counts, its findings and the safe version.
+func (a *app) pkgRow(r map[string]any) {
+	l, p, w := a.lang, a.painter(), a.wrapWidth()
+	var head []string
+	sev := obj(r, "sev")
+	for _, k := range []string{"critical", "high"} {
+		if n := intOf(sev, k); n > 0 {
+			head = append(head, p.Sev(k, fmt.Sprintf("%s %d", ui.SevLabel(l, k), n)))
+		}
+	}
+	if pkg := pkgAt(r); pkg != "" {
+		head = append(head, p.Bold(pkg))
+	}
+	head = append(head, ui.Clean(str(r, "ecosystem")))
+	for _, k := range list(r, "changed") {
+		if ks, _ := k.(string); ks == "kev" || ks == "sev" {
+			head = append(head, p.Sev("critical", ui.T(l, "td.changed."+ks)))
+		}
+	}
+	a.printf("\n%s\n", packLine(head, " · ", w, "  ", "    "))
+	count, ids := intOf(r, "count"), strs(list(r, "ids"))
+	line := plural(l, "td.pkg", count)
+	if len(ids) > 0 {
+		line += ": " + strings.Join(ids, ", ")
+	}
+	if count > len(ids) && len(ids) > 0 {
+		line += " " + fmt.Sprintf(ui.T(l, "td.and_more"), count-len(ids))
+	}
+	switch kind, n := possibleOf(r); {
+	case n > 0:
+		line += fmt.Sprintf(" · %s %d", ui.T(l, "td.possible"), n)
+	case kind == possibleAll:
+		line += " · " + ui.T(l, "td.possible")
+	case kind == possibleSome:
+		line += " · " + ui.T(l, "td.possible_some")
+	}
+	if intOf(r, "stale") > 0 {
+		line += " · " + ui.T(l, "td.row_stale")
+	}
+	a.printf("%s\n", hang(line, w, "    ", "      "))
+	fixes := strs(list(r, "fixes"))
+	switch fix := ui.Clean(str(r, "fix")); {
+	case fix != "":
+		a.printf("    %s %s\n", ui.T(l, "td.safe"), p.Bold(fix))
+		if u := ui.Clean(str(r, "upgrade")); u != "" {
+			a.printf("      %s\n", u)
+		}
+	case len(fixes) > 0:
+		a.printf("    %s %s\n", ui.T(l, "td.fixed_in"), strings.Join(fixes, " / "))
+	default:
+		a.printf("    %s\n", ui.T(l, "td.no_fix"))
+	}
+	if n := intOf(r, "unfixed"); n > 0 && (str(r, "fix") != "" || len(fixes) > 0) {
+		a.printf("    %s\n", p.Dim(plural(l, "td.unfixed", n)))
+	}
+	a.where(list(r, "stacks"))
+}
+
+// where says which stacks have it and the date of each scan ("In api (scan of 30/12)").
+func (a *app) where(stacks []any) {
+	if len(stacks) == 0 {
+		return
+	}
+	l, p := a.lang, a.painter()
+	var ms []map[string]any
+	for _, s := range stacks {
+		if m, ok := s.(map[string]any); ok {
+			ms = append(ms, m)
+		}
+	}
+	parts := make([]string, 0, len(ms))
+	for i, m := range ms {
+		part := fmt.Sprintf("%s (%s)", ui.Clean(str(m, "name")),
+			fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)))
+		if i == 0 {
+			part = ui.T(l, "td.in_stacks") + " " + part
+		}
+		if i < len(ms)-1 {
+			part += ","
+		}
+		parts = append(parts, p.Dim(part))
+	}
+	a.printf("%s\n", packLine(parts, " ", a.wrapWidth(), "    ", "      "))
+}
+
+func intOf(m map[string]any, k string) int {
+	f, _ := num(m, k)
+	return int(f)
+}
+
+func strs(l []any) []string {
+	out := make([]string, 0, len(l))
+	for _, v := range l {
+		if s, ok := v.(string); ok && s != "" {
+			out = append(out, ui.Clean(s))
+		}
+	}
+	return out
+}
+
+// parseTime reads the backend's ISO dates (with or without time and zone); zero if it can't.
+func parseTime(s string) time.Time {
+	for _, f := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(f, s); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// ddmm is the site's short date (account-today.js): "30/12" in Spanish, "Dec 30" in English.
+// Like the site, which reads the first ten characters of the ISO string, it is the calendar day
+// in the timestamp's own zone: "2026-12-30T23:30:00-05:00" is 30/12, not the UTC 31/12.
+func ddmm(t time.Time, lang string) string {
+	if t.IsZero() {
+		return "—"
+	}
+	if lang == "es" {
+		return t.Format("02/01")
+	}
+	return t.Format("Jan 2")
+}
+
+// daysAgo counts calendar days from the scan to the response ("today", "1 day ago", "3 days
+// ago") the way account-today.js's daysSince does: the scan's day in its own zone against the
+// response's day in UTC.
+func daysAgo(lang string, from, to time.Time) string {
+	if from.IsZero() || to.IsZero() {
+		return ""
+	}
+	n := int(utcDay(to).Sub(ownDay(from)).Hours() / 24)
+	switch {
+	case n <= 0:
+		return ui.T(lang, "td.today")
+	case n == 1:
+		return ui.T(lang, "td.day_ago")
+	}
+	return fmt.Sprintf(ui.T(lang, "td.days_ago"), n)
+}
+
+// utcDay is t's calendar day in UTC, at midnight.
+func utcDay(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// ownDay is t's calendar day in its own zone (what ddmm shows), as a UTC midnight so two of
+// them compare and subtract.
+func ownDay(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// sameDay compares the calendar days ddmm shows (year included, unlike the display), like the
+// site's snapSame: two unknown dates are the same "—", one unknown and one known are not.
+func sameDay(a, b time.Time) bool {
+	if a.IsZero() || b.IsZero() {
+		return a.IsZero() == b.IsZero()
+	}
+	return ownDay(a).Equal(ownDay(b))
+}
+
+const (
+	possibleAll  = "all"  // every copy of the finding is a «possible» match
+	possibleSome = "some" // only some of them
+)
+
+// possibleOf reads `possible`, which the backend sends with two shapes: "all"/"some"/"none" on
+// finding rows (act, watch) and a count on package rows (week). It accepts both on every row, so
+// a backend change in either section degrades to a reading instead of being silently dropped.
+func possibleOf(r map[string]any) (kind string, n int) {
+	switch v := r["possible"].(type) {
+	case string:
+		if v == possibleAll || v == possibleSome {
+			return v, 0
+		}
+	default:
+		if f, ok := num(r, "possible"); ok && f > 0 {
+			return "", int(f)
+		}
+	}
+	return "", 0
+}
+
+// visibleLen counts the runes that take up a column: ANSI color sequences do not.
+func visibleLen(s string) int {
+	n, esc := 0, false
+	for _, r := range s {
+		switch {
+		case esc:
+			if r >= '@' && r <= '~' && r != '[' {
+				esc = false
+			}
+		case r == '\x1b':
+			esc = true
+		default:
+			n++
+		}
+	}
+	return n
+}
+
+// packLine joins parts with sep on lines of at most w columns, breaking only between parts
+// (so "No authentication" or a package@version never splits). The first line starts with
+// first, the rest with cont; a broken line ends with sep trimmed on the right (" ·"), and that
+// counts toward w. A part that, once on a line of its own, leaves no room for that trailing
+// separator breaks without it; a part wider than the line gets a line of its own (the only
+// line that may pass w). Parts that take no column (empty, or only color codes) are skipped.
+func packLine(parts []string, sep string, w int, first, cont string) string {
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if visibleLen(part) > 0 {
+			kept = append(kept, part)
+		}
+	}
+	tail := visibleLen(strings.TrimRight(sep, " "))
+	var b strings.Builder
+	b.WriteString(first)
+	n, empty := visibleLen(first), true
+	for i, part := range kept {
+		pl := visibleLen(part)
+		// A part that is not the last must leave room for the trailing separator, which is
+		// written on this line if the next part breaks.
+		need := pl
+		if i < len(kept)-1 {
+			need += tail
+		}
+		if !empty && n+visibleLen(sep)+need > w {
+			// The reserve above only covers parts placed on the current line: one placed after
+			// a break can fill it up to w, so the separator goes only if it still fits.
+			if n+tail <= w {
+				b.WriteString(strings.TrimRight(sep, " "))
+			}
+			b.WriteString("\n" + cont)
+			n = visibleLen(cont)
+		} else if !empty {
+			b.WriteString(sep)
+			n += visibleLen(sep)
+		}
+		b.WriteString(part)
+		n += pl
+		empty = false
+	}
+	return b.String()
+}
+
+// hang wraps plain text s to w columns: the first line starts with first, the rest with cont.
+func hang(s string, w int, first, cont string) string {
+	return packLine(strings.Fields(s), " ", w, first, cont)
+}
+
+// wrapBlock wraps a multi-line text to w columns line by line, keeping each line's indentation
+// (the commands of td.empty_how stay on their own indented line; a wrapped command continues
+// two columns further in, so it doesn't read as a new one).
+func wrapBlock(s string, w int) string {
+	lines := strings.Split(s, "\n")
+	for i, ln := range lines {
+		ind := ln[:len(ln)-len(strings.TrimLeft(ln, " "))]
+		cont := ind
+		if ind != "" {
+			cont += "  "
+		}
+		lines[i] = hang(ln, w, ind, cont)
+	}
+	return strings.Join(lines, "\n")
+}
