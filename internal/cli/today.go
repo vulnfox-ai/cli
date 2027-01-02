@@ -208,8 +208,10 @@ var (
 // («with unknown severity», which is not the bare «unknown» of SevLabel), else the lowercase
 // severity label.
 func restLabel(l, k string) string {
-	if s := ui.T(l, "td.rest_"+k); s != "td.rest_"+k {
-		return s
+	// Has in l or in English, like T's own fallback: a text not yet translated prints in English.
+	key := "td.rest_" + k
+	if ui.Has(l, key) || ui.Has("en", key) {
+		return ui.T(l, key)
 	}
 	return strings.ToLower(ui.SevLabel(l, k))
 }
@@ -678,7 +680,9 @@ func visibleLen(s string) int {
 // first, the rest with cont; a broken line ends with sep trimmed on the right (" ·"), and that
 // counts toward w. A part that, once on a line of its own, leaves no room for that trailing
 // separator breaks without it; a part wider than the line gets a line of its own (the only
-// line that may pass w). Parts that take no column (empty, or only color codes) are skipped.
+// line that may pass w). Parts that take no column (empty, or only color codes) are skipped
+// with their separator: callers rely on it to pass "" for an optional part (scanOf), so
+// «a · · b» never prints.
 func packLine(parts []string, sep string, w int, first, cont string) string {
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
