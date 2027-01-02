@@ -1,0 +1,186 @@
+{
+  "act": [
+    {
+      "changed": [],
+      "ecosystem": "npm",
+      "fixes": [],
+      "id": "MAL-2099-1",
+      "malicious": true,
+      "name": "evil-pkg",
+      "possible": "none",
+      "sev": "malicious",
+      "stacks": [
+        {
+          "id": "st1",
+          "name": "api",
+          "uploaded": "2099-12-28T10:00:00+00:00"
+        }
+      ],
+      "tier": 1,
+      "version": "1.0.0",
+      "why": [
+        "malicious"
+      ]
+    },
+    {
+      "changed": [
+        "kev"
+      ],
+      "cvss": 9.8,
+      "ecosystem": "npm",
+      "fixes": [
+        "2.0.5"
+      ],
+      "id": "CVE-2099-0001",
+      "kev": true,
+      "kev_due": "2100-01-15",
+      "name": "acme-lib",
+      "notified": "2099-12-31T08:00:00+00:00",
+      "possible": "some",
+      "sev": "critical",
+      "stacks": [
+        {
+          "id": "st2",
+          "name": "web\u001b[2J",
+          "uploaded": "2099-12-30T09:00:00+00:00"
+        },
+        {
+          "id": "st1",
+          "name": "api",
+          "uploaded": "2099-12-28T10:00:00+00:00"
+        }
+      ],
+      "stale": true,
+      "tier": 2,
+      "untrusted": {
+        "title": {
+          "en": "Remote code execution in acme-lib",
+          "es": "Ejecución remota en acme-lib"
+        }
+      },
+      "upgrade": "npm install acme-lib@2.0.5",
+      "version": "2.0.0",
+      "why": [
+        "kev",
+        "rw",
+        "noauth",
+        "critical"
+      ]
+    }
+  ],
+  "act_more": 4,
+  "counts": {
+    "act": 6,
+    "affected": 12,
+    "changed": 1,
+    "critical_noauth": 0,
+    "kev": 1,
+    "malicious": 1,
+    "rest": {
+      "low": 1,
+      "medium": 2,
+      "possible": 0,
+      "unknown": 0
+    },
+    "stale": 1,
+    "watch": 1,
+    "week": 3,
+    "week_pkgs": 1
+  },
+  "failed": [
+    {
+      "id": "st3",
+      "name": "billing"
+    }
+  ],
+  "generated": "2099-12-31T14:05:00+00:00",
+  "newest_analysis": "2099-12-30T09:00:00+00:00",
+  "oldest_analysis": "2099-12-28T10:00:00+00:00",
+  "refresh": {
+    "asked": 5,
+    "max": 300,
+    "wanted": 6
+  },
+  "stacks": [
+    {
+      "id": "st2",
+      "name": "web\u001b[2J",
+      "uploaded": "2099-12-30T09:00:00+00:00"
+    },
+    {
+      "id": "st1",
+      "name": "api",
+      "uploaded": "2099-12-28T10:00:00+00:00"
+    }
+  ],
+  "watch": [
+    {
+      "cvss": 8.1,
+      "id": "CVE-2099-0009",
+      "kev": false,
+      "known": true,
+      "labels": [
+        "Acme"
+      ],
+      "notified": "2099-12-29T12:00:00+00:00",
+      "sev": "high",
+      "untrusted": {
+        "title": {
+          "en": "Auth bypass in acme-router",
+          "es": "Salteo de autenticación en acme-router"
+        }
+      },
+      "why": []
+    }
+  ],
+  "watch_count": 2,
+  "watch_days": 7,
+  "watch_more": 0,
+  "week": [
+    {
+      "changed": [],
+      "count": 3,
+      "ecosystem": "PyPI",
+      "fix": "1.4.0",
+      "fixes": [],
+      "ids": [
+        "CVE-2099-0002",
+        "CVE-2099-0003"
+      ],
+      "name": "widget",
+      "possible": 0,
+      "sev": {
+        "critical": 1,
+        "high": 2
+      },
+      "stacks": [
+        {
+          "id": "st1",
+          "name": "api",
+          "uploaded": "2099-12-28T10:00:00+00:00"
+        }
+      ],
+      "stale": 0,
+      "tier": 4,
+      "top": {
+        "cvss": 9.1,
+        "id": "CVE-2099-0002",
+        "known": true,
+        "sev": "critical",
+        "untrusted": {
+          "title": {
+            "en": "Path traversal in widget",
+            "es": "Path traversal en widget"
+          }
+        },
+        "why": [
+          "critical"
+        ]
+      },
+      "unfixed": 1,
+      "upgrade": "pip install widget==1.4.0",
+      "version": "1.2.0"
+    }
+  ],
+  "week_more": 0
+}
