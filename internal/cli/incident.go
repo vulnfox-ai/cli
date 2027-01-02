@@ -44,11 +44,13 @@ func (a *app) incidentCmd() *cobra.Command {
 			"--search filters the incidents of the last 30 days here, word by word, like the filter box of the\n" +
 			"Incidents page. --search --global asks the site's general search instead (/v1/search, the\n" +
 			"Incidents group of the Search page): it also looks in the summaries, goes back 365 days, orders by\n" +
-			"relevance and returns at most 20 incidents (10 without an account), so its rows can differ from the\n" +
+			fmt.Sprintf("relevance and returns at most %d incidents (%d without an account), so its rows can differ from the\n", searchMaxKey, searchMaxAnon) +
 			"Incidents page and from --search alone. With --global the table has no CVE column, and --sector,\n" +
 			"--region, --cve and --hot do not work: the search does not return those fields.\n\n" +
 			"--recent with --global only reorders by date the rows the search already returned, which are the\n" +
-			"top 20 (10) by relevance: the most recent of those, not the most recent matches overall.",
+			fmt.Sprintf("top %d (%d) by relevance: the most recent of those, not the most recent matches overall.\n\n", searchMaxKey, searchMaxAnon) +
+			"Victim, attacker, titles and summaries come from news outlets and AI: in --json they are under\n" +
+			"\"untrusted\", also in the rows of --search --global.",
 		Example: "  vulnfox incident --list --hot\n  vulnfox incident --recent --kind ransomware --region latam\n" +
 			"  vulnfox incident --search hospital\n  vulnfox incident --search --global microsoft\n" +
 			"  vulnfox incident 20261219-a1b2c3",
@@ -74,10 +76,13 @@ func (a *app) incidentCmd() *cobra.Command {
 				}
 			}
 			if global {
-				if err := globalOK(search, hot, len(args), f); err != nil {
+				// Words counted like the local --search (so `--global ""` or "  " has none), but the
+				// query goes as typed, only with the blanks collapsed: the server folds it itself.
+				q := strings.Join(strings.Fields(strings.Join(args, " ")), " ")
+				if err := globalOK(search, hot, len(strings.Fields(fold(q))), f); err != nil {
 					return err
 				}
-				return a.searchIncidents(strings.Join(args, " "), f.kind, recent, limit)
+				return a.searchIncidents(q, f.kind, recent, limit)
 			}
 			if search {
 				f.words = strings.Fields(fold(strings.Join(args, " ")))
@@ -182,18 +187,20 @@ func (a *app) searchIncidents(q, kind string, recent bool, limit int) error {
 		defer fmt.Fprintln(a.env.Stderr, a.painter().Dim(fmt.Sprintf(ui.T(l, "inc.search.empty_kind"),
 			len(res.Incident), kind)))
 	case capped && len(items) > 0:
-		key := "inc.search.capped"
+		note := fmt.Sprintf(ui.T(l, "inc.search.capped"), most)
 		if a.cl.Anonymous() {
-			key = "inc.search.capped_anon"
+			// Without an account it also says how many an account gets: searchMaxKey, not a literal.
+			note = fmt.Sprintf(ui.T(l, "inc.search.capped_anon"), most, searchMaxKey)
 		}
-		defer fmt.Fprintln(a.env.Stderr, a.painter().Dim(fmt.Sprintf(ui.T(l, key), most)))
+		defer fmt.Fprintln(a.env.Stderr, a.painter().Dim(note))
 	}
 	if a.json {
 		// Payload contract (README, "Incidents"): total = rows after --kind and before -n;
-		// items = at most -n of them; truncated = the server hit its cap (max), before --kind,
-		// and says nothing about -n (compare len(items) with total for that).
+		// items = at most -n of them, with title and victim under "untrusted"; truncated = as many
+		// rows as the cap the CLI assumes (max), before --kind, and says nothing about -n (compare
+		// len(items) with total for that).
 		return a.raw(map[string]any{"q": q, "source": "search", "order": order, "total": matched,
-			"items": items, "truncated": capped, "max": most})
+			"items": untrustedSearch(items), "truncated": capped, "max": most})
 	}
 	if len(items) == 0 {
 		a.printf("%s\n", ui.T(l, "inc.empty"))
@@ -223,23 +230,60 @@ func (a *app) searchIncidents(q, kind string, recent bool, limit int) error {
 	return nil
 }
 
+// untrustedSearch copies the rows of /v1/search for --json with the text that comes from news
+// outlets and AI (title, victim) under "untrusted", like the incident view and the rest of the
+// CLI's --json (README, "Text from external sources"): a consumer that trusts everything outside
+// "untrusted" must not trust those. The search itself returns them bare.
+func untrustedSearch(items []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		row := make(map[string]any, len(it))
+		un := map[string]any{}
+		for k, v := range it {
+			if k == "title" || k == "victim" {
+				un[k] = v
+			} else {
+				row[k] = v
+			}
+		}
+		row["untrusted"] = un
+		out = append(out, row)
+	}
+	return out
+}
+
 // sortByUpdated puts the last updated first, comparing instants, not strings: rows may mix offsets
 // and precisions. Rows whose date does not parse keep their relevance order, after the dated ones.
+// Each date is parsed once, before sorting.
 func sortByUpdated(items []map[string]any) {
-	sort.SliceStable(items, func(i, j int) bool {
-		ti, oki := parseUpdated(str(items[i], "updated"))
-		tj, okj := parseUpdated(str(items[j], "updated"))
-		if oki != okj {
-			return oki
+	type dated struct {
+		row map[string]any
+		t   time.Time
+		ok  bool
+	}
+	ds := make([]dated, len(items))
+	for i, it := range items {
+		t, ok := parseUpdated(str(it, "updated"))
+		ds[i] = dated{it, t, ok}
+	}
+	sort.SliceStable(ds, func(i, j int) bool {
+		if ds[i].ok != ds[j].ok {
+			return ds[i].ok
 		}
-		return oki && ti.After(tj)
+		return ds[i].ok && ds[i].t.After(ds[j].t)
 	})
+	for i, d := range ds {
+		items[i] = d.row
+	}
 }
+
+// updatedLayouts are the date forms parseUpdated accepts, tried in order.
+var updatedLayouts = []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02"}
 
 // parseUpdated reads RFC 3339 (with or without fractions), and the offset-less and date-only
 // forms as UTC.
 func parseUpdated(s string) (time.Time, bool) {
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02"} {
+	for _, layout := range updatedLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t, true
 		}

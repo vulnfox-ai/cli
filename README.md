@@ -325,9 +325,9 @@ With `--global`, `--json` prints `{"q", "source": "search", "order", "total", "i
 | Field | Meaning |
 |---|---|
 | `total` | rows left **after `--kind`** and **before `-n`** |
-| `items` | at most `-n` of those rows (always an array, `[]` when none) |
-| `max` | the server's cap for this query: 20 with a key, 10 without |
-| `truncated` | the server returned `max` rows (counted before `--kind`), so it may have more |
+| `items` | at most `-n` of those rows (always an array, `[]` when none); each row's `title` and `victim` come from news outlets and AI, so they are under `untrusted` (`untrusted.title`, `untrusted.victim`) |
+| `max` | the cap the CLI assumes for this query: 20 with a key, 10 without (the search answer does not say it, so the CLI mirrors the server's value) |
+| `truncated` | the search returned `max` rows (counted before `--kind`), so it may have more |
 
 `truncated` does **not** cover `-n`: to know whether `-n` cut rows, compare `len(items)` with
 `total`. So "`len(items)` of `total`" is "shown of what the search returned", never "of all the

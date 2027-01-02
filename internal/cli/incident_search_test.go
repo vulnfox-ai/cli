@@ -97,6 +97,16 @@ func TestIncidentSearchGlobalSaysWhenCut(t *testing.T) {
 	if res.Total != 20 || len(res.Items) != 20 || !res.Truncated || res.Max != 20 || res.Source != "search" {
 		t.Errorf("json = %+v", res)
 	}
+	// Title and victim come from news outlets and AI: under "untrusted", never bare on the row.
+	it := res.Items[0]
+	un, _ := it["untrusted"].(map[string]any)
+	if _, bare := it["title"]; bare || un == nil || un["title"].(map[string]any)["en"] != "Incident 0" ||
+		un["victim"] != "Example Corp" || it["id"] == nil || it["updated"] == nil {
+		t.Errorf("row = %v", it)
+	}
+	if _, bare := it["victim"]; bare {
+		t.Errorf("victim left bare: %v", it)
+	}
 	if !strings.Contains(errOut, "at most 20 incidents: there may be more") {
 		t.Errorf("stderr = %q", errOut)
 	}
@@ -114,11 +124,15 @@ func TestIncidentSearchGlobalWithoutAccount(t *testing.T) {
 	if !strings.Contains(out, "5 of 10 incidents from the search") {
 		t.Errorf("stdout:\n%s", out)
 	}
-	for _, want := range []string{"Without an account the search returns at most 10 incidents", "up to 20",
+	for _, want := range []string{"Without an account the search returns at most 10 incidents",
+		fmt.Sprintf("up to %d:", searchMaxKey),
 		"42 of 100 queries left today"} {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("missing %q in stderr %q", want, errOut)
 		}
+	}
+	if strings.Contains(errOut, "%!") {
+		t.Errorf("format verbs and arguments do not match: %q", errOut)
 	}
 	// Fewer than 10: nothing was cut, so no note about it (the no-account line stays).
 	base, _ = searchAPI(t, 4)
@@ -158,6 +172,8 @@ func TestIncidentSearchGlobalRejectsFieldsItLacks(t *testing.T) {
 	for _, args := range [][]string{
 		{"--global", "x"},
 		{"--search", "--global"},
+		{"--search", "--global", ""},
+		{"--search", "--global", "  ", " "},
 		{"--search", "--global", "x", "--hot"},
 		{"--search", "--global", "x", "--sector", "health"},
 		{"--search", "--global", "x", "--region", "latam"},

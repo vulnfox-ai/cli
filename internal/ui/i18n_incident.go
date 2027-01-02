@@ -30,7 +30,7 @@ func init() {
 		"inc.victim":         "Afectado", "inc.actor": "Atacante", "inc.sector": "Sector", "inc.country": "País",
 		"inc.first_seen": "Primera nota", "inc.updated": "Actualizado", "inc.sources": "Fuentes",
 		"inc.patched": "parche disponible", "inc.not_tracked": "no está en VulnFox",
-		"inc.no_summary":   "Todavía no hay resumen: mira las fuentes.",
+		"inc.no_summary":   "Todavía no hay resumen: mirá las fuentes.",
 		"inc.empty":        "No hay incidentes con estos filtros.",
 		"inc.rules":        "Solo enlazamos a medios: nunca a sitios de filtraciones ni de extorsión, y no publicamos datos de personas. Lo que no está confirmado se marca como tal.",
 		"inc.not_found":    "No hay un incidente %s en los últimos 30 días (el sitio y la API guardan ese período).",
@@ -40,7 +40,7 @@ func init() {
 		"inc.search.capped": "La búsqueda devuelve como mucho %d incidentes: puede haber más. Agregá palabras, " +
 			"o usá --search sin --global para filtrar todos los de los últimos 30 días.",
 		"inc.search.capped_anon": "Sin cuenta la búsqueda devuelve como mucho %d incidentes: puede haber más. " +
-			"Con cuenta, hasta 20: `vulnfox auth login`.",
+			"Con cuenta, hasta %d: `vulnfox auth login`.",
 		"inc.search.empty_kind": "La búsqueda devolvió %d incidentes, pero ninguno es de tipo %s. " +
 			"Probá sin --kind.",
 	})
@@ -77,7 +77,7 @@ func init() {
 		"inc.search.capped": "The search returns at most %d incidents: there may be more. Add words, " +
 			"or use --search without --global to filter every incident of the last 30 days.",
 		"inc.search.capped_anon": "Without an account the search returns at most %d incidents: there may be more. " +
-			"With an account, up to 20: `vulnfox auth login`.",
+			"With an account, up to %d: `vulnfox auth login`.",
 		"inc.search.empty_kind": "The search returned %d incidents, but none of type %s. Try without --kind.",
 	})
 }
