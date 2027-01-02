@@ -180,3 +180,93 @@ func TestSearchIncidentRowHasDate(t *testing.T) {
 		t.Errorf("err=%v\n%s", err, out)
 	}
 }
+
+// searchRows answers /v1/search with exactly these incidents.
+func searchRows(t *testing.T, rows []map[string]any) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"api_version": "1", "incident": rows})
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/v1"
+}
+
+// --recent compares instants: mixed offsets, precisions and date-only rows, as the site may send.
+func TestIncidentSearchGlobalRecentParsesDates(t *testing.T) {
+	rows := []map[string]any{
+		{"id": "a", "kind": "breach", "updated": "2026-12-01"},                // 00:00Z
+		{"id": "b", "kind": "breach", "updated": "2026-12-01T14:00:00+00:00"}, // 14:00Z
+		{"id": "c", "kind": "breach", "updated": "2026-12-01T10:00:00-05:00"}, // 15:00Z: string-wise older than b
+		{"id": "d", "kind": "breach", "updated": "2026-12-01T14:30:00.5Z"},    // 14:30:00.5Z
+		{"id": "e", "kind": "breach", "updated": "not a date"},
+		{"id": "f", "kind": "breach", "updated": "2026-12-01T12:00:00"}, // no offset: UTC
+		{"id": "g", "kind": "breach"},
+	}
+	out, _, err := runAt(t, searchRows(t, rows), "incident", "--search", "--global", "x", "--recent", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, it := range res.Items {
+		got = append(got, it["id"].(string))
+	}
+	// Undated rows go last, in the relevance order they came in.
+	if want := "c,d,b,f,a,e,g"; strings.Join(got, ",") != want {
+		t.Errorf("order = %v, want %s", got, want)
+	}
+}
+
+// items is [] (never null) when nothing matches, both with no rows and with --kind taking them all.
+func TestIncidentSearchGlobalEmptyIsArray(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+		args []string
+	}{
+		{"no rows", 0, nil},
+		{"kind took all", 3, []string{"--kind", "ddos"}},
+	} {
+		base, _ := searchAPI(t, tc.n)
+		out, _, err := runAt(t, base, append([]string{"incident", "--search", "--global", "x", "--json"}, tc.args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, out)
+		}
+		if string(res["items"]) != "[]" || string(res["total"]) != "0" {
+			t.Errorf("%s: items=%s total=%s", tc.name, res["items"], res["total"])
+		}
+	}
+}
+
+// When --kind takes every row of a capped answer, the note blames --kind, not the cap.
+func TestIncidentSearchGlobalKindEmptiedCapped(t *testing.T) {
+	base, _ := searchAPI(t, 50) // 20 rows, breach and ransomware only
+	out, errOut, err := runAt(t, base, "incident", "--search", "--global", "x", "--kind", "ddos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "No incidents match these filters.") {
+		t.Errorf("stdout:\n%s", out)
+	}
+	if strings.Contains(errOut, "at most") {
+		t.Errorf("cap note with nothing shown: %q", errOut)
+	}
+	if !strings.Contains(errOut, "returned 20 incidents, but none of type ddos") {
+		t.Errorf("stderr = %q", errOut)
+	}
+	// With rows left after --kind, the cap note stays.
+	_, errOut, err = runAt(t, base, "incident", "--search", "--global", "x", "--kind", "breach")
+	if err != nil || !strings.Contains(errOut, "at most 20 incidents") || strings.Contains(errOut, "none of type") {
+		t.Errorf("err=%v stderr=%q", err, errOut)
+	}
+}

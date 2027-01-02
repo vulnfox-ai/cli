@@ -315,6 +315,24 @@ that maximum the CLI says there may be more (`"truncated": true` in `--json`). T
 return CVEs, sector, region or confirmation, so the table has no CVE column and `--sector`,
 `--region`, `--cve` and `--hot` do not work with `--global`.
 
+`--recent` with `--global` only reorders by date the rows the search already returned, and those
+are the top 20 (10) **by relevance**: you get the most recent of that top, not the most recent
+matches overall. For the newest incidents use `--recent` without `--global` (last 30 days).
+
+With `--global`, `--json` prints `{"q", "source": "search", "order", "total", "items",
+"truncated", "max"}`:
+
+| Field | Meaning |
+|---|---|
+| `total` | rows left **after `--kind`** and **before `-n`** |
+| `items` | at most `-n` of those rows (always an array, `[]` when none) |
+| `max` | the server's cap for this query: 20 with a key, 10 without |
+| `truncated` | the server returned `max` rows (counted before `--kind`), so it may have more |
+
+`truncated` does **not** cover `-n`: to know whether `-n` cut rows, compare `len(items)` with
+`total`. So "`len(items)` of `total`" is "shown of what the search returned", never "of all the
+matches".
+
 ### MCP
 
 Clients that speak Streamable HTTP can use the remote server directly:

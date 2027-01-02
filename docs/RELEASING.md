@@ -63,6 +63,10 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
 
 ## Steps
 
+0. Check the search caps the CLI mirrors by hand: `searchMaxKey` and `searchMaxAnon` in
+   `internal/cli/incident.go` must equal `LIMIT` in vuln-tracker `src/vt/search.py` and
+   `SEARCH_MAX` in `src/vt/anonquota.py`. `/v1/search` does not send its limit, so if they drift
+   `incident --search --global` stops (or wrongly starts) saying the results were cut.
 1. Merge the PR with the notes for the version (`docs/releases/vX.Y.Z.md`) through the normal
    PR flow (merge or squash; the branch must be up to date with `main`).
 2. Dry run: Actions, `release`, Run workflow on `main` with `version=X.Y.Z`,

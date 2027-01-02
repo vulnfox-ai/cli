@@ -41,6 +41,8 @@ func init() {
 			"o usá --search sin --global para filtrar todos los de los últimos 30 días.",
 		"inc.search.capped_anon": "Sin cuenta la búsqueda devuelve como mucho %d incidentes: puede haber más. " +
 			"Con cuenta, hasta 20: `vulnfox auth login`.",
+		"inc.search.empty_kind": "La búsqueda devolvió %d incidentes, pero ninguno es de tipo %s. " +
+			"Probá sin --kind.",
 	})
 	add("en", map[string]string{
 		"inc.col.updated": "UPDATED", "inc.col.kind": "TYPE", "inc.col.outlets": "OUTLETS",
@@ -76,5 +78,6 @@ func init() {
 			"or use --search without --global to filter every incident of the last 30 days.",
 		"inc.search.capped_anon": "Without an account the search returns at most %d incidents: there may be more. " +
 			"With an account, up to 20: `vulnfox auth login`.",
+		"inc.search.empty_kind": "The search returned %d incidents, but none of type %s. Try without --kind.",
 	})
 }
