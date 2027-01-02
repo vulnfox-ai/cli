@@ -189,9 +189,9 @@ func (a *app) today() error {
 }
 
 // untrustedToday moves the text that comes from advisories and AI (the finding titles) under
-// "untrusted", like every other --json in the CLI (README, "Text from external sources"), so a consumer that trusts
-// the rest of the answer does not trust those: title on act and watch rows, top.title on week
-// rows. The rest is the GET /v1/today answer as is. d is changed in place.
+// "untrusted", like every other --json in the CLI (README, "Text from external sources"), so a
+// consumer that trusts the rest of the answer does not trust those: title on act and watch rows,
+// top.title on week rows. The rest is the GET /v1/today answer as is. d is changed in place.
 func untrustedToday(d map[string]any) map[string]any {
 	wrap := func(m map[string]any) {
 		if t, ok := m["title"]; ok {
