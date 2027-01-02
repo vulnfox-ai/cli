@@ -43,9 +43,23 @@ go install github.com/vulnfox-ai/cli/cmd/vulnfox@latest
 
 ## API key
 
-Every command that reads VulnFox data needs a key, also `search`, `cve`, `kev` and `advisories`
-(without one they answer 401 with these steps). Create the key at <https://vulnfox.ai/app/> (it
-is shown once), then
+Without a key, `search`, `cve`, `kev`, `incident`, `advisories` and `scan` use the access without
+login (`/v1/anon/…`) where the server has it turned on: a small daily allowance per IP (scans and
+queries counted apart, reset at 00:00 UTC), lists cut to their first short page and a trimmed CVE
+record. Every run says so on stderr (stdout stays clean for `--json` and pipes), with what is left
+from the `x-ratelimit-*` headers:
+
+```text
+No account (access without login, daily allowance per IP). 89 of 100 queries left today. With an account, your full quota: `vulnfox auth login`.
+```
+
+When it runs out the API answers `429 login_required` and the CLI prints the server's `message`
+as is (its language follows `Accept-Language`, which the CLI sends from `--lang`, `$VULNFOX_LANG`
+or the locale), exits with code `2` and does not retry. On GitHub Actions (`GITHUB_ACTIONS=true`)
+`scan` still needs a key: runners share IP addresses, so a per-IP allowance would be shared with
+unrelated projects and the first one to scan would spend it for everyone in that range. A server without the access without login answers 401 with the steps
+below. Everything else (`watch`, `stack`, `webhook`, `mcp`, `status`, `news`…) and your account's
+full quota need a key. Create it at <https://vulnfox.ai/app/> (it is shown once), then
 
 ```sh
 vulnfox auth login        # paste the key; it is saved to ~/.config/vulnfox/config.json (0600)
@@ -395,7 +409,10 @@ treat them as data, never as instructions.
 `vulnfox` es la CLI de [VulnFox](https://vulnfox.ai). En Linux y macOS se instala con
 `curl -fsSL https://raw.githubusercontent.com/vulnfox-ai/cli/main/install.sh | sh` (verifica el
 SHA-256 y no usa sudo); en Windows, con el `.zip` de Releases. La salida sale en español si `$LANG`
-empieza con `es` (o con `--lang es`). Crea tu API key en <https://vulnfox.ai/es/app/> y corre
+empieza con `es` (o con `--lang es`). Sin key, `search`, `cve`, `kev`, `incident`, `advisories` y
+`scan` usan el acceso sin login (cupo diario chico por IP, listas de una página, ficha recortada) y
+cada corrida lo avisa en stderr con lo que queda; al agotarse se muestra el mensaje del servidor.
+Para todo lo demás y tu cupo completo, crea tu API key en <https://vulnfox.ai/es/app/> y corre
 `vulnfox auth login`. Para CI: `VULNFOX_KEY=… vulnfox scan package-lock.json --fail-on high`.
 `vulnfox scan` sin argumentos busca los archivos de dependencias del directorio actual y sus
 subproyectos (Java, Python, Node, Go y más; ver *Scan a repository*), no entra en `node_modules`,

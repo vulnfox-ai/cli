@@ -28,6 +28,8 @@ type fakeAPI struct {
 	lastBody map[string]any
 	bodies   []map[string]any // every /v1/scan body, in order
 	lastUA   string
+	lastLang string   // Accept-Language of the last request
+	anon     []string // paths asked under /v1/anon/, in order
 	mcpVer   []string
 	mu       sync.Mutex // the CLI may send MCP requests concurrently
 }
@@ -166,7 +168,30 @@ func newFake(t *testing.T) *fakeAPI {
 		}
 		js(w, map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": res})
 	})
-	f.srv = httptest.NewServer(mux)
+	// /v1/anon/… is served like the API does without login: the same routes, with the
+	// x-ratelimit-* headers of the per-IP allowance (synthetic values).
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.lastLang = r.Header.Get("Accept-Language")
+		f.mu.Unlock()
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/anon/"); ok {
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("a key went to /v1/anon/%s", rest)
+			}
+			f.mu.Lock()
+			f.anon = append(f.anon, r.Method+" "+rest)
+			f.mu.Unlock()
+			w.Header().Set("X-RateLimit-Limit", "100")
+			w.Header().Set("X-RateLimit-Remaining", "97")
+			if rest == "scan" {
+				w.Header().Set("X-RateLimit-Limit", "10")
+				w.Header().Set("X-RateLimit-Remaining", "9")
+			}
+			r.URL.Path = "/v1/" + rest
+			r.Header.Set("Authorization", "Bearer "+testKey)
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(f.srv.Close)
 	return f
 }
@@ -466,7 +491,8 @@ func pagedKEV(t *testing.T, rows []string, swap bool) (string, *int) {
 func runAt(t *testing.T, base string, args ...string) (string, string, error) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	e := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "VULNFOX_API": base, "LANG": "en_US.UTF-8"}
+	// With a key: these fakes serve the keyed routes (pages of any size, no /v1/anon/).
+	e := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "VULNFOX_API": base, "LANG": "en_US.UTF-8", "VULNFOX_KEY": testKey}
 	root := NewRoot(Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return e[k] }})
 	root.SetArgs(args)
 	err := root.Execute()

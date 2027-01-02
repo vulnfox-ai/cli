@@ -154,9 +154,12 @@ func (a *app) scanCmd() *cobra.Command {
 					files = append(files, arg)
 				}
 			}
-			cl, err := a.keyed()
-			if err != nil {
-				return err
+			// Without a key the scan goes without login (per-IP allowance, smaller batches), except
+			// on GitHub Actions: CI (and the VulnFox action) always scans with a key, shared runner
+			// IPs would spend the allowance of strangers.
+			cl := a.client()
+			if cl.Key == "" && a.env.Getenv("GITHUB_ACTIONS") == "true" {
+				return &ExitError{2, fmt.Errorf(ui.T(a.lang, "anon.ci"), a.site())}
 			}
 			var jobs []scanJob
 			for _, f := range files {
@@ -204,10 +207,10 @@ func (a *app) scanCmd() *cobra.Command {
 						return err
 					}
 				}
-				jobs = append(jobs, scanJob{name: ref, distro: inv.Distro, bodies: chunks(inv.PURLs), isImage: true})
+				jobs = append(jobs, scanJob{name: ref, distro: inv.Distro, bodies: chunks(inv.PURLs, a.batch()), isImage: true})
 			}
 			if len(purls) > 0 {
-				jobs = append(jobs, scanJob{name: "--purl", bodies: chunks(purls)})
+				jobs = append(jobs, scanJob{name: "--purl", bodies: chunks(purls, a.batch())})
 			}
 			if err := a.checkQuota(jobs, disc, maxScans, yes); err != nil {
 				return err
@@ -450,10 +453,18 @@ func (a *app) quotaSummary(path string, err error) {
 	})
 }
 
-func chunks(purls []string) []map[string]any {
+// batch is how many package URLs go in one scan request: fewer without login.
+func (a *app) batch() int {
+	if a.client().Key == "" {
+		return api.AnonBatch
+	}
+	return batch
+}
+
+func chunks(purls []string, size int) []map[string]any {
 	var out []map[string]any
-	for i := 0; i < len(purls); i += batch {
-		out = append(out, map[string]any{"components": purls[i:min(i+batch, len(purls))]})
+	for i := 0; i < len(purls); i += size {
+		out = append(out, map[string]any{"components": purls[i:min(i+size, len(purls))]})
 	}
 	if len(out) == 0 {
 		out = append(out, map[string]any{"components": []string{}})

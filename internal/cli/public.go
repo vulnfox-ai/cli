@@ -158,6 +158,12 @@ func (a *app) cveCmd() *cobra.Command {
 				return err
 			}
 			a.showCVE(d)
+			// Without login the record comes trimmed; the server says what was cut and where the rest is.
+			if d["truncated"] == true {
+				if note := ui.Clean(str(d, "note")); note != "" {
+					fmt.Fprintln(a.env.Stderr, a.painter().Dim(note))
+				}
+			}
 			return nil
 		},
 	}
@@ -370,7 +376,8 @@ func (a *app) partial(err error, maxPages int) (bool, error) {
 	if err != nil {
 		return false, a.explain(err)
 	}
-	return false, nil
+	// Without login a list is cut to its first page on purpose (the summary on stderr says so).
+	return a.cl != nil && a.cl.Cut(), nil
 }
 
 func matchVendor(it map[string]any, v string) bool {

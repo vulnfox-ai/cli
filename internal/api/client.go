@@ -10,9 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,12 +24,82 @@ const DefaultBase = "https://api.vulnfox.ai/v1"
 // maxResponse caps how much of a response body is read (the biggest public list is a few MB).
 const maxResponse = 64 << 20
 
-// Client talks to the API. Key may be empty for public routes.
+// Client talks to the API. Key may be empty: then the routes that have a version without login
+// go to /v1/anon/… (per-IP daily allowance) and the rest answer 401 as before.
 type Client struct {
 	Base    string
 	Key     string
 	Version string
-	HTTP    *http.Client
+	// Lang goes as Accept-Language (the server picks the language of its messages); "" = none.
+	Lang string
+	HTTP *http.Client
+
+	mu sync.Mutex
+	// What the requests without login saw: whether any was sent, the allowance left per kind
+	// (x-ratelimit-*) and whether a list was cut to its first page.
+	anonUsed bool
+	quotas   map[string]Quota
+	cut      bool
+}
+
+// Quota is what is left of an allowance, from the x-ratelimit-* headers.
+type Quota struct {
+	Limit     int
+	Remaining int
+}
+
+// AnonPages is how many pages a list reads without login: each page costs one query of the
+// per-IP allowance, so a walk does not spend it all at once.
+const AnonPages = 1
+
+// AnonBatch is how many package URLs go in one scan without login (the API takes up to 2,000).
+const AnonBatch = 2000
+
+var anonCVE = regexp.MustCompile(`^/cve/CVE-\d{4}-\d{4,}$`)
+
+// anonPath is the /v1/anon/… version of a route, if it has one: reads of KEV, incidents,
+// advisories, status, search and one CVE, and the scan.
+func anonPath(method, path string) (string, bool) {
+	switch method {
+	case http.MethodPost:
+		if path == "/scan" {
+			return "/anon/scan", true
+		}
+	case http.MethodGet, http.MethodHead:
+		switch path {
+		case "/kev", "/incidents", "/advisories", "/status", "/search":
+			return "/anon" + path, true
+		}
+		if anonCVE.MatchString(path) {
+			return "/anon" + path, true
+		}
+	}
+	return "", false
+}
+
+// Anonymous reports whether a request without login was sent.
+func (c *Client) Anonymous() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.anonUsed
+}
+
+// Quotas returns the allowance left per kind ("scan", "query") seen in requests without login.
+func (c *Client) Quotas() map[string]Quota {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]Quota, len(c.quotas))
+	for k, v := range c.quotas {
+		out[k] = v
+	}
+	return out
+}
+
+// Cut reports whether a list was cut to AnonPages because there is no login.
+func (c *Client) Cut() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cut
 }
 
 // New returns a client with sane timeouts.
@@ -57,7 +129,18 @@ type Error struct {
 	// requests per key) and its size. Empty or 0 when the answer does not say.
 	Scope string
 	Limit int
-	Body  map[string]any
+	// Message is the "message" field: on a 429 without login the server writes it (language
+	// from Accept-Language) and the CLI shows it as is.
+	Message string
+	// Anon is true when the request went to /v1/anon/… (no key); Path is the route asked for.
+	Anon bool
+	Path string
+	Body map[string]any
+}
+
+// LoginRequired reports whether the allowance without login ran out (429 login_required).
+func (e *Error) LoginRequired() bool {
+	return e.Status == http.StatusTooManyRequests && e.Code == "login_required"
 }
 
 // ScanQuota reports whether this is the daily scan quota of the account (429 scope=scan).
@@ -82,6 +165,12 @@ func (c *Client) Get(ctx context.Context, path string, query url.Values, out any
 
 // Do sends a request; body (if not nil) goes as JSON and the JSON answer goes into out.
 func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	route, anon := path, false
+	if c.Key == "" {
+		if p, ok := anonPath(method, path); ok {
+			path, anon = p, true
+		}
+	}
 	u := c.Base + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -100,6 +189,9 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.UserAgent())
+	if c.Lang != "" {
+		req.Header.Set("Accept-Language", c.Lang)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -111,15 +203,19 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if anon {
+		c.sawAnon(route, resp.Header)
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		e := &Error{Status: resp.StatusCode}
+		e := &Error{Status: resp.StatusCode, Anon: anon, Path: route}
 		if json.Unmarshal(data, &e.Body) == nil {
 			e.Code, _ = e.Body["error"].(string)
 			e.Scope, _ = e.Body["scope"].(string)
+			e.Message, _ = e.Body["message"].(string)
 			if n, ok := e.Body["limit"].(float64); ok && n > 0 {
 				e.Limit = int(n)
 			}
@@ -138,6 +234,26 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		return fmt.Errorf("unexpected answer from %s: %w", path, err)
 	}
 	return nil
+}
+
+// sawAnon records an answer to a request without login and the allowance it reports.
+func (c *Client) sawAnon(route string, h http.Header) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.anonUsed = true
+	limit, err1 := strconv.Atoi(strings.TrimSpace(h.Get("X-RateLimit-Limit")))
+	left, err2 := strconv.Atoi(strings.TrimSpace(h.Get("X-RateLimit-Remaining")))
+	if err1 != nil || err2 != nil || limit <= 0 || left < 0 {
+		return
+	}
+	kind := "query"
+	if route == "/scan" {
+		kind = "scan"
+	}
+	if c.quotas == nil {
+		c.quotas = map[string]Quota{}
+	}
+	c.quotas[kind] = Quota{Limit: limit, Remaining: left}
 }
 
 // retryAfter reads a Retry-After header: delay in seconds or an HTTP date (RFC 9110). 0 when it
@@ -195,6 +311,11 @@ func (c *Client) Walk(ctx context.Context, path string, query url.Values, maxPag
 		q[k] = v
 	}
 	q.Set("limit", strconv.Itoa(PageSize))
+	_, anon := anonPath(http.MethodGet, path)
+	anon = anon && c.Key == ""
+	if anon {
+		maxPages = min(maxPages, AnonPages)
+	}
 	seen := map[string]bool{}
 	for page := 0; page < maxPages; page++ {
 		var res struct {
@@ -216,6 +337,13 @@ func (c *Client) Walk(ctx context.Context, path string, query url.Values, maxPag
 			rows = append(rows, it)
 		}
 		if !fn(rows) || res.NextCursor == nil || *res.NextCursor == "" {
+			return nil
+		}
+		if anon && page+1 == maxPages {
+			// Without login a list is one short page on purpose: not an error, the summary says so.
+			c.mu.Lock()
+			c.cut = true
+			c.mu.Unlock()
 			return nil
 		}
 		q.Set("cursor", *res.NextCursor)
