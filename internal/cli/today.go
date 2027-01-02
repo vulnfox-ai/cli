@@ -192,11 +192,22 @@ func (a *app) today() error {
 // "untrusted", like every other --json in the CLI (README, "Text from external sources"), so a
 // consumer that trusts the rest of the answer does not trust those: title on act and watch rows,
 // top.title on week rows. The rest is the GET /v1/today answer as is. d is changed in place.
+// An "untrusted" the server already sent is kept (the title goes inside it), and a row without a
+// title gets no envelope.
 func untrustedToday(d map[string]any) map[string]any {
 	wrap := func(m map[string]any) {
-		if t, ok := m["title"]; ok {
-			delete(m, "title")
+		t, ok := m["title"]
+		if !ok {
+			return
+		}
+		delete(m, "title")
+		switch u := m["untrusted"].(type) {
+		case map[string]any:
+			u["title"] = t
+		case nil:
 			m["untrusted"] = map[string]any{"title": t}
+		default: // an unexpected shape: kept as is, next to the title
+			m["untrusted"] = map[string]any{"title": t, "server": u}
 		}
 	}
 	for _, sec := range []string{"act", "watch"} {
@@ -227,6 +238,8 @@ func (a *app) more(l string, n int) {
 
 // partialText is the partial-results warning: the names of the stacks that failed (their id when
 // the name is missing), or only how many when no entry says which one it is.
+// Entries with neither are still counted: «billing and 1 more stack», never just «billing» when
+// two failed.
 func partialText(l string, failed []any) string {
 	names := make([]string, 0, len(failed))
 	for _, f := range failed {
@@ -239,10 +252,27 @@ func partialText(l string, failed []any) string {
 			names = append(names, n)
 		}
 	}
-	if len(names) == 0 {
+	unnamed := len(failed) - len(names)
+	switch {
+	case len(names) == 0:
 		return plural(l, "td.partial_n", len(failed))
+	case unnamed > 0:
+		key := "td.partial_more.many"
+		if unnamed == 1 {
+			key = "td.partial_more.one"
+		}
+		return fmt.Sprintf(ui.T(l, key), strings.Join(names, ", "), unnamed)
 	}
 	return fmt.Sprintf(ui.T(l, "td.partial"), strings.Join(names, ", "))
+}
+
+// pkgAt is a row's package as name@version, or whichever of the two it has (never a bare "@").
+func pkgAt(r map[string]any) string {
+	name, version := ui.Clean(str(r, "name")), ui.Clean(str(r, "version"))
+	if name != "" && version != "" {
+		return name + "@" + version
+	}
+	return name + version
 }
 
 // todayRow is one finding (or one watchlist alert): flags and severity, id and title, package,
@@ -291,7 +321,7 @@ func (a *app) todayRow(r map[string]any, isWatch bool) {
 			info = append(info, ui.T(l, "td.wbox_by")+" "+strings.Join(labels, ", "))
 		}
 	} else {
-		info = append(info, ui.Clean(str(r, "name"))+"@"+ui.Clean(str(r, "version")), ui.Clean(str(r, "ecosystem")))
+		info = append(info, pkgAt(r), ui.Clean(str(r, "ecosystem")))
 		switch kind, n := possibleOf(r); {
 		case kind == possibleAll:
 			info = append(info, ui.T(l, "td.possible"))
@@ -305,7 +335,7 @@ func (a *app) todayRow(r map[string]any, isWatch bool) {
 		info = append(info, fmt.Sprintf(ui.T(l, "td.kev_due"), ddmm(parseTime(str(r, "kev_due")), l)))
 	}
 	if truthy(r["stale"]) {
-		info = append(info, ui.T(l, "td.stale"))
+		info = append(info, ui.T(l, "td.row_stale"))
 	}
 	if n := str(r, "notified"); n != "" {
 		info = append(info, ui.T(l, "td.alerted_on")+" "+ddmm(parseTime(n), l))
@@ -341,7 +371,10 @@ func (a *app) pkgRow(r map[string]any) {
 			head = append(head, p.Sev(k, fmt.Sprintf("%s %d", ui.SevLabel(l, k), n)))
 		}
 	}
-	head = append(head, p.Bold(ui.Clean(str(r, "name"))+"@"+ui.Clean(str(r, "version"))), ui.Clean(str(r, "ecosystem")))
+	if pkg := pkgAt(r); pkg != "" {
+		head = append(head, p.Bold(pkg))
+	}
+	head = append(head, ui.Clean(str(r, "ecosystem")))
 	for _, k := range list(r, "changed") {
 		if ks, _ := k.(string); ks == "kev" || ks == "sev" {
 			head = append(head, p.Sev("critical", ui.T(l, "td.changed."+ks)))
@@ -365,7 +398,7 @@ func (a *app) pkgRow(r map[string]any) {
 		line += " · " + ui.T(l, "td.possible_some")
 	}
 	if intOf(r, "stale") > 0 {
-		line += " · " + ui.T(l, "td.stale")
+		line += " · " + ui.T(l, "td.row_stale")
 	}
 	a.printf("%s\n", hang(line, w, "    ", "      "))
 	fixes := strs(list(r, "fixes"))

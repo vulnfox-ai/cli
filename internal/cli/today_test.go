@@ -236,6 +236,16 @@ func TestTodayBranches(t *testing.T) {
 		{"failed without name or id", func(d map[string]any) {
 			d["failed"] = []any{map[string]any{}, "st9", map[string]any{"name": " "}}
 		}, []string{"we couldn't load the findings of 3 stacks."}, []string{"findings of ."}},
+		{"failed: named and unnamed", func(d map[string]any) {
+			d["failed"] = []any{map[string]any{"name": "billing"}, map[string]any{}}
+		}, []string{"we couldn't load the findings of billing and 1 more stack."}, []string{"findings of billing."}},
+		{"row without package", func(d map[string]any) {
+			r := d["act"].([]any)[1].(map[string]any)
+			delete(r, "name")
+			delete(r, "version")
+			w := d["week"].([]any)[0].(map[string]any)
+			delete(w, "version")
+		}, []string{"Remote code execution in acme-lib npm · possible", "High 2 · widget · PyPI"}, []string{"@ ·", "@2.0.0", "widget@"}},
 		{"fixed in, no ids", func(d map[string]any) {
 			w := d["week"].([]any)[0].(map[string]any)
 			w["fix"], w["fixes"], w["ids"], w["possible"] = "", []any{"1.3.0", "1.4.0"}, []any{}, "all"
@@ -324,7 +334,7 @@ func TestTodayNarrow(t *testing.T) {
 				if strings.Contains(ln, "http") {
 					continue // a URL doesn't break
 				}
-				if n := len([]rune(ln)); n > 60 {
+				if n := visibleLen(ln); n > 60 {
 					t.Errorf("%s/%s: line of %d columns:\n%s", lang, name, n, ln)
 				}
 			}
@@ -427,12 +437,21 @@ func TestTodayNeedsKeyAndJSON(t *testing.T) {
 // the top finding of a week row.
 func TestUntrustedToday(t *testing.T) {
 	d := todayDoc()
+	// The server's own envelope is kept, and the title goes inside it.
+	d["act"].([]any)[1].(map[string]any)["untrusted"] = map[string]any{"note": "x"}
 	d["watch"].([]any)[0].(map[string]any)["title"] = nil
 	d["week"].([]any)[0].(map[string]any)["top"] = map[string]any{"id": "CVE-2099-0002", "title": "Bad\x1b[2J"}
 	untrustedToday(d)
 	watch := d["watch"].([]any)[0].(map[string]any)
 	if _, ok := watch["title"]; ok || watch["untrusted"].(map[string]any)["title"] != nil {
 		t.Errorf("watch row: %v", watch)
+	}
+	act := d["act"].([]any)[1].(map[string]any)["untrusted"].(map[string]any)
+	if act["note"] != "x" || act["title"] == nil {
+		t.Errorf("act envelope: %v", act)
+	}
+	if _, ok := d["act"].([]any)[0].(map[string]any)["untrusted"]; ok {
+		t.Errorf("a row without title got an envelope")
 	}
 	top := d["week"].([]any)[0].(map[string]any)["top"].(map[string]any)
 	if _, ok := top["title"]; ok || top["untrusted"].(map[string]any)["title"] != "Bad\x1b[2J" || top["id"] != "CVE-2099-0002" {
