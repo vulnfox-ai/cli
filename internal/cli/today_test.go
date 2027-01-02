@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -21,7 +23,8 @@ func todayDoc() map[string]any {
 		"newest_analysis": "2099-12-30T09:00:00+00:00",
 		"watch_count":     2,
 		"failed":          []any{},
-		"counts": map[string]any{"affected": 6, "act": 2, "week": 3, "week_pkgs": 1, "kev": 1,
+		// As vt.today builds it: counts.act is every act row, the two listed plus act_more.
+		"counts": map[string]any{"affected": 12, "act": 6, "week": 3, "week_pkgs": 1, "kev": 1,
 			"malicious": 1, "critical_noauth": 0, "changed": 1,
 			"rest":  map[string]any{"medium": 2, "low": 1, "unknown": 0, "possible": 0},
 			"stale": 1, "watch": 1},
@@ -104,7 +107,7 @@ func TestTodayEnglish(t *testing.T) {
 		"1 finding was left out of the refresh",
 		"Versions and fixes: from the scan of Dec 28 to Dec 30 (oldest, 3 days ago)",
 		"If you already upgraded, upload it again.",
-		"Act today 2 · In KEV 1 · Changed since the scan 1 · This week 3",
+		"Act today 6 · In KEV 1 · Changed since the scan 1 · This week 3",
 		"MALICIOUS · MAL-2099-1",
 		"Remove it and check the machine",
 		"KEV · Critical 9.8 · Ransomware · No authentication · CVE-2099-0001 · added to KEV after the scan",
@@ -227,8 +230,10 @@ func TestTodayBranches(t *testing.T) {
 			d["act_more"] = 0
 		}, []string{"Versions and fixes: —", "No stacks: you only see what your watchlist alerted.", "Watchlist alerts (1)"},
 			[]string{"Act today (", "Your stacks"}},
-		{"nothing urgent", func(d map[string]any) { d["act"], d["act_more"] = []any{}, 0 },
-			[]string{"Nothing urgent today"}, []string{"With partial results", "Partial results"}},
+		{"nothing urgent", func(d map[string]any) {
+			d["act"], d["act_more"] = []any{}, 0
+			d["counts"].(map[string]any)["act"] = 0
+		}, []string{"Act today 0 ·", "Act today (0)", "Nothing urgent today"}, []string{"With partial results", "Partial results"}},
 		{"nothing urgent, partial", func(d map[string]any) {
 			d["act"], d["act_more"] = []any{}, 0
 			d["failed"] = []any{map[string]any{"id": "st3"}}
@@ -433,6 +438,53 @@ func TestTodayEmptyGuardSeesEverySection(t *testing.T) {
 			}
 			if strings.Contains(flat(out), "no stacks and follows nothing") {
 				t.Errorf("only %s: shown as an empty account:\n%s", name, out)
+			}
+		})
+	}
+}
+
+// The «Act today» figure, its section's header and what the section lists are one number: the
+// rows printed plus the "N more", whatever counts.act says. Nothing urgent is claimed only when
+// that number is 0. Each case disagrees with counts.act on purpose (the first one is the old
+// «Act today (2)» over «Nothing urgent today»), so going back to counts for either fails here.
+func TestTodayCountsMatchTheList(t *testing.T) {
+	figRe, headRe := regexp.MustCompile(`Act today (\d+) ·`), regexp.MustCompile(`Act today \((\d+)\)`)
+	wFigRe := regexp.MustCompile(`Watchlist alerts \((\d+)\)`)
+	cases := []struct {
+		name          string
+		edit          func(d map[string]any)
+		listed, watch int
+	}{
+		{"counts say 2, list empty", func(d map[string]any) { d["act"], d["act_more"] = []any{}, 0 }, 0, 1},
+		{"counts say 0, two rows", func(d map[string]any) { d["counts"].(map[string]any)["act"], d["act_more"] = 0, 0 }, 2, 1},
+		{"only the N more", func(d map[string]any) { d["act"] = []any{} }, 4, 1},
+		{"malformed rows are not listed", func(d map[string]any) {
+			d["act"], d["act_more"] = []any{"CVE-2099-9999", 42}, 0
+			d["watch"] = append(d["watch"].([]any), "x")
+			d["counts"].(map[string]any)["watch"] = 5
+		}, 0, 1},
+		{"watch more", func(d map[string]any) { d["watch"], d["watch_more"] = []any{}, 3 }, 6, 3},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := todayDoc()
+			c.edit(d)
+			hits := 0
+			out, err := runToday(t, todayServer(t, d, &hits), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := flat(out)
+			want := strconv.Itoa(c.listed)
+			fig, head := figRe.FindStringSubmatch(f), headRe.FindStringSubmatch(f)
+			if fig == nil || head == nil || fig[1] != want || head[1] != want {
+				t.Errorf("figure %v and header %v, want both %s:\n%s", fig, head, want, out)
+			}
+			if none := strings.Contains(f, "Nothing urgent today"); none != (c.listed == 0) {
+				t.Errorf("«Nothing urgent today» shown=%v with %d listed:\n%s", none, c.listed, out)
+			}
+			if w := wFigRe.FindStringSubmatch(f); w == nil || w[1] != strconv.Itoa(c.watch) {
+				t.Errorf("watchlist header %v, want %d:\n%s", w, c.watch, out)
 			}
 		})
 	}

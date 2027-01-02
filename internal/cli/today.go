@@ -47,7 +47,7 @@ func (a *app) today() error {
 		return a.raw(untrustedToday(d))
 	}
 	l, p, w := a.lang, a.painter(), a.wrapWidth()
-	stacks, watch := list(d, "stacks"), list(d, "watch")
+	stacks := list(d, "stacks")
 	watchCount := intOf(d, "watch_count")
 	// A stack whose findings failed to load is not an empty account: checking `failed` here too
 	// keeps a partial result from ever reading as "you have nothing" (TestTodayPartialNeverNothing).
@@ -58,6 +58,11 @@ func (a *app) today() error {
 		return nil
 	}
 	counts := obj(d, "counts")
+	// The act and watch counts are what those sections list (the rows the panel prints plus the
+	// "N more at" the web shows), never counts.act/counts.watch: two sources could disagree and
+	// print «Act today (2)» over «Nothing urgent today» (TestTodayCountsMatchTheList).
+	act, watchRows := rows(d, "act"), rows(d, "watch")
+	actN, watchN := len(act)+intOf(d, "act_more"), len(watchRows)+intOf(d, "watch_more")
 	a.printf("%s\n%s\n", p.Bold(ui.T(l, "td.title")), p.Dim(wrap(ui.T(l, "td.note"), w)))
 
 	// Partial results go first: below them, an empty list does not mean "nothing".
@@ -104,40 +109,35 @@ func (a *app) today() error {
 		}
 	}
 
-	// Figures: only the backend's counts.
+	// Figures: the backend's counts, except «Act today», which is the same number as its section.
 	a.printf("\n%s\n", packLine([]string{
-		fmt.Sprintf("%s %d", ui.T(l, "td.fig_act"), intOf(counts, "act")),
+		fmt.Sprintf("%s %d", ui.T(l, "td.fig_act"), actN),
 		fmt.Sprintf("%s %d", ui.T(l, "td.fig_kev"), intOf(counts, "kev")),
 		fmt.Sprintf("%s %d", ui.T(l, "td.fig_changed"), intOf(counts, "changed")),
 		fmt.Sprintf("%s %d", ui.T(l, "td.fig_week"), intOf(counts, "week")),
 	}, " · ", w, "", ""))
 
 	// Act today.
-	act := list(d, "act")
-	if len(stacks) > 0 || len(act) > 0 || len(failed) > 0 {
-		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.act_h")+fmt.Sprintf(" (%d)", intOf(counts, "act"))), p.Dim(wrap(ui.T(l, "td.act_help"), w)))
-		if len(act) == 0 {
+	if len(stacks) > 0 || actN > 0 || len(failed) > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.act_h")+fmt.Sprintf(" (%d)", actN)), p.Dim(wrap(ui.T(l, "td.act_help"), w)))
+		if actN == 0 {
 			key := "td.act_none"
 			if len(failed) > 0 {
 				key = "td.act_none_partial"
 			}
 			a.printf("%s\n", hang(ui.T(l, key), w, "  ", "  "))
 		}
-		for _, r := range act {
-			if m, ok := r.(map[string]any); ok {
-				a.todayRow(m, false)
-			}
+		for _, m := range act {
+			a.todayRow(m, false)
 		}
 		a.more(l, intOf(d, "act_more"))
 	}
 
 	// This week, by package.
-	if week := list(d, "week"); len(week) > 0 {
+	if week := rows(d, "week"); len(week) > 0 || intOf(d, "week_more") > 0 {
 		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.week_h")+fmt.Sprintf(" (%d)", intOf(counts, "week"))), p.Dim(wrap(ui.T(l, "td.week_help"), w)))
-		for _, r := range week {
-			if m, ok := r.(map[string]any); ok {
-				a.pkgRow(m)
-			}
+		for _, m := range week {
+			a.pkgRow(m)
 		}
 		a.more(l, intOf(d, "week_more"))
 	}
@@ -158,12 +158,10 @@ func (a *app) today() error {
 
 	// Watchlist: only what monitoring already alerted in the window.
 	days := intOf(d, "watch_days")
-	if len(watch) > 0 {
-		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.wbox_h")+fmt.Sprintf(" (%d)", intOf(counts, "watch"))), p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.wbox_help"), days), w)))
-		for _, r := range watch {
-			if m, ok := r.(map[string]any); ok {
-				a.todayRow(m, true)
-			}
+	if watchN > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.wbox_h")+fmt.Sprintf(" (%d)", watchN)), p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.wbox_help"), days), w)))
+		for _, m := range watchRows {
+			a.todayRow(m, true)
 		}
 		a.more(l, intOf(d, "watch_more"))
 	} else if watchCount > 0 {
@@ -188,13 +186,27 @@ func (a *app) today() error {
 	return nil
 }
 
+// rows is the list under k keeping only the entries the panel can print (objects).
+func rows(d map[string]any, k string) []map[string]any {
+	var out []map[string]any
+	for _, r := range list(d, k) {
+		if m, ok := r.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // todayEmpty says whether the answer has nothing the panel would render, so the onboarding text
 // can stand in for it. It looks at every section the panel prints (stacks, failed stacks, the
 // act/week/watch rows and their "N more", the watchlist size and the rest counts): an account
 // with a finding in `act` or `week` is never told it has nothing, even if `stacks` came back empty.
 func todayEmpty(d map[string]any) bool {
-	for _, k := range []string{"stacks", "failed", "act", "week", "watch"} {
-		if len(list(d, k)) > 0 {
+	if len(list(d, "stacks")) > 0 || len(list(d, "failed")) > 0 {
+		return false
+	}
+	for _, k := range []string{"act", "week", "watch"} {
+		if len(rows(d, k)) > 0 {
 			return false
 		}
 	}
