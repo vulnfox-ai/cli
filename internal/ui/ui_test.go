@@ -56,3 +56,78 @@ func TestTable(t *testing.T) {
 		t.Errorf("color or padding wrong: %q", b.String())
 	}
 }
+
+// setText puts key's text in lang for one test, restoring what was there (or its absence) after.
+func setText(t *testing.T, lang, key, s string) {
+	t.Helper()
+	old, had := texts[lang][key]
+	texts[lang][key] = s
+	t.Cleanup(func() {
+		if had {
+			texts[lang][key] = old
+		} else {
+			delete(texts[lang], key)
+		}
+	})
+}
+
+// A text blanked by mistake is missing, not present: Has and Resolves say false, so the tests
+// that ask for a label fail instead of printing «3 » with a dangling space.
+func TestBlankTextIsMissing(t *testing.T) {
+	for _, l := range Langs() {
+		if !Has(l, "td.fig_act") {
+			t.Fatalf("%s: td.fig_act should exist before blanking it", l)
+		}
+	}
+	// Blank in every language: no own text, no fallback, T gives the raw key.
+	for _, l := range Langs() {
+		setText(t, l, "td.fig_act", "")
+	}
+	for _, l := range Langs() {
+		if Has(l, "td.fig_act") {
+			t.Errorf("%s: Has says a blank td.fig_act is present", l)
+		}
+		if Resolves(l, "td.fig_act") {
+			t.Errorf("%s: Resolves says a blank td.fig_act resolves", l)
+		}
+		if got := T(l, "td.fig_act"); got != "td.fig_act" {
+			t.Errorf("%s: T on a blank text = %q, want the raw key", l, got)
+		}
+	}
+}
+
+// Blank only in a translation: Has in that language says false, but Resolves says true and T
+// falls back to the English text rather than printing "".
+func TestBlankTranslationFallsBackToEnglish(t *testing.T) {
+	setText(t, "es", "td.rest_unknown", "")
+	if Has("es", "td.rest_unknown") {
+		t.Error(`Has("es") says a blank td.rest_unknown is present`)
+	}
+	if !Resolves("es", "td.rest_unknown") {
+		t.Error(`Resolves("es") is false although English has td.rest_unknown`)
+	}
+	if got, want := T("es", "td.rest_unknown"), T("en", "td.rest_unknown"); got != want {
+		t.Errorf(`T("es") on a blank text = %q, want the English %q`, got, want)
+	}
+}
+
+// Resolves follows T's fallback: a key only in English resolves in any language, which Has alone
+// does not tell; a key in no language resolves in none, and T gives it back raw.
+func TestResolves(t *testing.T) {
+	const only = "test.only_en"
+	setText(t, "en", only, "only in English")
+	if Has("es", only) {
+		t.Fatalf("Has(es, %s): the key should be missing in es", only)
+	}
+	if !Resolves("es", only) {
+		t.Errorf("Resolves(es, %s) = false, want true through the English fallback", only)
+	}
+	if got := T("es", only); got != "only in English" {
+		t.Errorf("T(es, %s) = %q", only, got)
+	}
+	for _, l := range Langs() {
+		if Resolves(l, "test.nowhere") {
+			t.Errorf("%s: Resolves says a key in no language resolves", l)
+		}
+	}
+}

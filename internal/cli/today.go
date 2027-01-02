@@ -208,9 +208,8 @@ var (
 // («with unknown severity», which is not the bare «unknown» of SevLabel), else the lowercase
 // severity label.
 func restLabel(l, k string) string {
-	// Has in l or in English, like T's own fallback: a text not yet translated prints in English.
-	key := "td.rest_" + k
-	if ui.Has(l, key) || ui.Has("en", key) {
+	// Resolves, not Has: a text not yet translated prints in English, through T's own fallback.
+	if key := "td.rest_" + k; ui.Resolves(l, key) {
 		return ui.T(l, key)
 	}
 	return strings.ToLower(ui.SevLabel(l, k))
