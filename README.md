@@ -92,7 +92,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
-| `vulnfox today` | What affects you today: your stacks and watchlist by real priority, like «Today» in `/app/` (needs a key) |
+| `vulnfox today` | What affects you today: your stacks and watchlist by real priority, like «Today» in `/app/` (see *Today*) |
 | `vulnfox incident [--hot\|--recent] [--kind X] [--search words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
