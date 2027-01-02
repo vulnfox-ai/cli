@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -58,8 +59,12 @@ func TestTable(t *testing.T) {
 }
 
 // setText puts key's text in lang for one test, restoring what was there (or its absence) after.
+// It mutates the package's shared texts, so a test that uses it must not call t.Parallel.
 func setText(t *testing.T, lang, key, s string) {
 	t.Helper()
+	if texts[lang] == nil {
+		t.Fatalf("unknown language %q", lang)
+	}
 	old, had := texts[lang][key]
 	texts[lang][key] = s
 	t.Cleanup(func() {
@@ -71,28 +76,37 @@ func setText(t *testing.T, lang, key, s string) {
 	})
 }
 
-// A text blanked by mistake is missing, not present: Has and Resolves say false, so the tests
-// that ask for a label fail instead of printing «3 » with a dangling space.
+// A text blanked by mistake, empty or spaces only, is missing, not present: Has and Resolves say
+// false, so the tests that ask for a label fail instead of printing «3 » with a dangling space.
+// Only the languages that have td.fig_act are blanked: one added without it is not this test's
+// business (and TestTodayKeyListsHaveLabels does not guard td.fig_act either).
 func TestBlankTextIsMissing(t *testing.T) {
-	for _, l := range Langs() {
-		if !Has(l, "td.fig_act") {
-			t.Fatalf("%s: td.fig_act should exist before blanking it", l)
-		}
-	}
-	// Blank in every language: no own text, no fallback, T gives the raw key.
-	for _, l := range Langs() {
-		setText(t, l, "td.fig_act", "")
-	}
-	for _, l := range Langs() {
-		if Has(l, "td.fig_act") {
-			t.Errorf("%s: Has says a blank td.fig_act is present", l)
-		}
-		if Resolves(l, "td.fig_act") {
-			t.Errorf("%s: Resolves says a blank td.fig_act resolves", l)
-		}
-		if got := T(l, "td.fig_act"); got != "td.fig_act" {
-			t.Errorf("%s: T on a blank text = %q, want the raw key", l, got)
-		}
+	for _, blank := range []string{"", "  "} {
+		t.Run(strconv.Quote(blank), func(t *testing.T) {
+			var had []string
+			for _, l := range Langs() {
+				if !Has(l, "td.fig_act") {
+					continue
+				}
+				had = append(had, l)
+				setText(t, l, "td.fig_act", blank)
+			}
+			if len(had) == 0 {
+				t.Fatal("no language has td.fig_act to blank")
+			}
+			// Blank in every language that had it: no own text, no fallback, T gives the raw key.
+			for _, l := range had {
+				if Has(l, "td.fig_act") {
+					t.Errorf("%s: Has says a blank td.fig_act is present", l)
+				}
+				if Resolves(l, "td.fig_act") {
+					t.Errorf("%s: Resolves says a blank td.fig_act resolves", l)
+				}
+				if got := T(l, "td.fig_act"); got != "td.fig_act" {
+					t.Errorf("%s: T on a blank text = %q, want the raw key", l, got)
+				}
+			}
+		})
 	}
 }
 

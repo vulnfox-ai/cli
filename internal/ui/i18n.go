@@ -235,11 +235,12 @@ var texts = map[string]map[string]string{
 	},
 }
 
-// text is key's own text in lang. A key mapped to "" counts as missing, not present: a text left
-// blank by mistake would otherwise print «3 » with a dangling space and pass every check.
+// text is key's own text in lang. A key mapped to "" or to spaces only counts as missing, not
+// present: a text left blank by mistake would otherwise print «3 » with a dangling space and pass
+// every check.
 func text(lang, key string) (string, bool) {
 	s, ok := texts[lang][key]
-	return s, ok && s != ""
+	return s, ok && strings.TrimSpace(s) != ""
 }
 
 // resolve is T's fallback chain: key's own text in lang, else in English.
@@ -267,7 +268,7 @@ func Resolves(lang, key string) bool {
 }
 
 // Has says whether key has a text of its own in lang, without T's fallback to English: a key
-// missing in one language would otherwise pass unnoticed. A text mapped to "" is not one.
+// missing in one language would otherwise pass unnoticed. A blank text is not one.
 func Has(lang, key string) bool {
 	_, ok := text(lang, key)
 	return ok

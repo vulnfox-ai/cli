@@ -721,6 +721,35 @@ func TestTodayJSONGolden(t *testing.T) {
 	}
 }
 
+// restLabel's three branches, through the real ui.T rather than inside internal/ui: its own
+// td.rest_<key> in l; no text in l but one in English, so T's fallback prints the English one;
+// and no td.rest_<key> anywhere, so the lowercase SevLabel. internal/cli cannot reach ui's texts
+// to blank one (and ui exports no test hook on purpose), so the middle branch uses a language
+// with no texts at all: the same fallback a text blank in l takes, which TestBlankTranslation-
+// FallsBackToEnglish covers inside internal/ui.
+func TestRestLabel(t *testing.T) {
+	const noTexts = "xx"
+	for _, l := range ui.Langs() {
+		if l == noTexts {
+			t.Fatalf("%q is a real language now; pick another one without texts", noTexts)
+		}
+	}
+	for _, c := range []struct{ name, l, k, want string }{
+		{"own text in es", "es", "unknown", "sin gravedad conocida"},
+		{"own text in en", "en", "unknown", "with unknown severity"},
+		{"no text in l, English fallback", noTexts, "unknown", "with unknown severity"},
+		{"no td.rest_ anywhere, es", "es", "medium", "media"},
+		{"no td.rest_ anywhere, en", "en", "low", "low"},
+		{"no td.rest_ anywhere, no texts in l", noTexts, "medium", "medium"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := restLabel(c.l, c.k); got != c.want {
+				t.Errorf("restLabel(%q, %q) = %q, want %q", c.l, c.k, got, c.want)
+			}
+		})
+	}
+}
+
 // Every key of the three count slices prints a real label in every language: ui.T returns the
 // raw key when a text is missing (a new figure without td.fig_<key> would print «td.fig_new 3»),
 // and SevLabel turns a key it does not know into «unknown». todayRestGuardOnly is not printed,
