@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/vulnfox-ai/cli/internal/ui"
 )
 
 // todayDoc is a synthetic GET /v1/today with the shape of vt.today.build: invented
@@ -285,6 +287,10 @@ func TestTodayBranches(t *testing.T) {
 			d["stacks"].([]any)[1].(map[string]any)["uploaded"] = "2099-12-28T23:30:00-05:00"
 		}, []string{"from the scan of Dec 30 (1 day ago)", "st1 api · scan of Dec 28 ·", "api (scan of Dec 28)"},
 			[]string{"Dec 31 (", "scan of Dec 29", "oldest,"}},
+		// unknown prints its own td.rest_unknown, not SevLabel's bare «unknown».
+		{"rest with unknown severity", func(d map[string]any) {
+			d["counts"].(map[string]any)["rest"].(map[string]any)["unknown"] = 3
+		}, []string{"Also: 2 medium · 1 low · 3 with unknown severity."}, []string{"3 unknown", "3 ?"}},
 		{"one component", func(d map[string]any) {
 			d["stacks"].([]any)[1].(map[string]any)["components"] = 1
 		}, []string{"st1 api · scan of Dec 28 · 1 component"}, []string{"1 components"}},
@@ -712,5 +718,41 @@ func TestTodayJSONGolden(t *testing.T) {
 	}
 	if !bytes.Equal(stdout.Bytes(), want) {
 		t.Errorf("--json differs from %s:\n got %s\nwant %s", gp, stdout.String(), want)
+	}
+}
+
+// Every key of the three count slices prints a real label in every language: ui.T returns the
+// raw key when a text is missing (a new figure without td.fig_<key> would print «td.fig_new 3»),
+// and SevLabel turns a key it does not know into «unknown». todayRestGuardOnly is not printed,
+// so it needs no label; moving a key from it to todayRestShown makes this test ask for one.
+// The two rest slices are disjoint: a key in both would be printed and also read as guard-only.
+func TestTodayKeyListsHaveLabels(t *testing.T) {
+	langs := ui.Langs()
+	if len(langs) < 2 {
+		t.Fatalf("languages: %v", langs)
+	}
+	for _, l := range langs {
+		for _, k := range todayFigures {
+			if !ui.Has(l, "td.fig_"+k) {
+				t.Errorf("%s: figure %q has no td.fig_%s", l, k, k)
+			}
+		}
+		for _, k := range todayRestShown {
+			if ui.Has(l, "td.rest_"+k) {
+				continue
+			}
+			if s := ui.SevLabel(l, k); s == ui.T(l, "unknown") || s == ui.SevNone {
+				t.Errorf("%s: rest key %q has no td.rest_%s and SevLabel falls back to %q", l, k, k, s)
+			}
+		}
+	}
+	shown := map[string]bool{}
+	for _, k := range todayRestShown {
+		shown[k] = true
+	}
+	for _, k := range todayRestGuardOnly {
+		if shown[k] {
+			t.Errorf("%q is in both todayRestShown and todayRestGuardOnly", k)
+		}
 	}
 }

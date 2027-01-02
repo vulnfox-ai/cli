@@ -154,11 +154,7 @@ func (a *app) today() error {
 		if n <= 0 {
 			continue
 		}
-		label := ui.T(l, "td.rest_unknown")
-		if k != "unknown" {
-			label = strings.ToLower(ui.SevLabel(l, k))
-		}
-		parts = append(parts, fmt.Sprintf("%d %s", n, label))
+		parts = append(parts, fmt.Sprintf("%d %s", n, restLabel(l, k)))
 	}
 	if len(parts) > 0 {
 		a.printf("\n%s\n", p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.rest"), strings.Join(parts, " · ")), w)))
@@ -207,6 +203,16 @@ var (
 	// todayRestShown on purpose; moving one there would print it.
 	todayRestGuardOnly = []string{"possible"}
 )
+
+// restLabel is how the rest line names counts.rest[k]: its own td.rest_<key> when there is one
+// («with unknown severity», which is not the bare «unknown» of SevLabel), else the lowercase
+// severity label.
+func restLabel(l, k string) string {
+	if s := ui.T(l, "td.rest_"+k); s != "td.rest_"+k {
+		return s
+	}
+	return strings.ToLower(ui.SevLabel(l, k))
+}
 
 // scanOf is a stack's «scan of 30/12», or "" when its upload date does not parse: the date is
 // left out, not printed as «scan of —» (the same criterion as kev_due and notified).

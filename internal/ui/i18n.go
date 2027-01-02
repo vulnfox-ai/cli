@@ -1,6 +1,9 @@
 package ui
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // Lang picks "es" or "en": explicit flag, then VULNFOX_LANG, LC_ALL, LC_MESSAGES, LANG.
 func Lang(flag string, getenv func(string) string) string {
@@ -241,6 +244,23 @@ func T(lang, key string) string {
 		return s
 	}
 	return key
+}
+
+// Has says whether key has a text of its own in lang, without T's fallback to English: a key
+// missing in one language would otherwise pass unnoticed.
+func Has(lang, key string) bool {
+	_, ok := texts[lang][key]
+	return ok
+}
+
+// Langs are the languages with texts, sorted.
+func Langs() []string {
+	out := make([]string, 0, len(texts))
+	for l := range texts {
+		out = append(out, l)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // SevNone is what SevLabel returns when there is no severity to show.
