@@ -3,8 +3,14 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -21,7 +27,8 @@ func todayDoc() map[string]any {
 		"newest_analysis": "2099-12-30T09:00:00+00:00",
 		"watch_count":     2,
 		"failed":          []any{},
-		"counts": map[string]any{"affected": 6, "act": 2, "week": 3, "week_pkgs": 1, "kev": 1,
+		// As vt.today builds it: counts.act is every act row, the two listed plus act_more.
+		"counts": map[string]any{"affected": 12, "act": 6, "week": 3, "week_pkgs": 1, "kev": 1,
 			"malicious": 1, "critical_noauth": 0, "changed": 1,
 			"rest":  map[string]any{"medium": 2, "low": 1, "unknown": 0, "possible": 0},
 			"stale": 1, "watch": 1},
@@ -104,7 +111,7 @@ func TestTodayEnglish(t *testing.T) {
 		"1 finding was left out of the refresh",
 		"Versions and fixes: from the scan of Dec 28 to Dec 30 (oldest, 3 days ago)",
 		"If you already upgraded, upload it again.",
-		"Act today 2 · In KEV 1 · Changed since the scan 1 · This week 3",
+		"Act today 6 · In KEV 1 · Changed since the scan 1 · This week 3",
 		"MALICIOUS · MAL-2099-1",
 		"Remove it and check the machine",
 		"KEV · Critical 9.8 · Ransomware · No authentication · CVE-2099-0001 · added to KEV after the scan",
@@ -227,8 +234,10 @@ func TestTodayBranches(t *testing.T) {
 			d["act_more"] = 0
 		}, []string{"Versions and fixes: —", "No stacks: you only see what your watchlist alerted.", "Watchlist alerts (1)"},
 			[]string{"Act today (", "Your stacks"}},
-		{"nothing urgent", func(d map[string]any) { d["act"], d["act_more"] = []any{}, 0 },
-			[]string{"Nothing urgent today"}, []string{"With partial results", "Partial results"}},
+		{"nothing urgent", func(d map[string]any) {
+			d["act"], d["act_more"] = []any{}, 0
+			d["counts"].(map[string]any)["act"] = 0
+		}, []string{"Act today 0 ·", "Act today (0)", "Nothing urgent today"}, []string{"With partial results", "Partial results"}},
 		{"nothing urgent, partial", func(d map[string]any) {
 			d["act"], d["act_more"] = []any{}, 0
 			d["failed"] = []any{map[string]any{"id": "st3"}}
@@ -286,6 +295,33 @@ func TestTodayBranches(t *testing.T) {
 		{"row without id", func(d map[string]any) {
 			delete(d["watch"].([]any)[0].(map[string]any), "id")
 		}, []string{"High 8.1 for Acme"}, []string{"High 8.1 ·"}},
+		// Strings that clean to nothing are not items: no empty label, fix or id.
+		{"blank strings in lists", func(d map[string]any) {
+			d["watch"].([]any)[0].(map[string]any)["labels"] = []any{" ", "Acme", "\x1b"}
+			d["act"].([]any)[1].(map[string]any)["fixes"] = []any{"\x1b\x07", "2.0.5"}
+			d["week"].([]any)[0].(map[string]any)["ids"] = []any{"  ", "CVE-2099-0002"}
+		}, []string{"for Acme · alerted", "Safe version: 2.0.5", "3 findings: CVE-2099-0002 and 2 more"},
+			[]string{"for , Acme", "Acme,", "/ 2.0.5", ":  ,", ", CVE-2099-0002"}},
+		// A fix that cleans to nothing is no fix: «no fix» and «1 without a reported fix» never together.
+		{"blank fix and unfixed", func(d map[string]any) {
+			d["week"].([]any)[0].(map[string]any)["fix"] = " \x1b "
+		}, []string{"No fixed version reported"}, []string{"without a reported fix", "Safe version: 1.4.0"}},
+		{"unparseable dates", func(d map[string]any) {
+			r := d["act"].([]any)[1].(map[string]any)
+			r["kev_due"], r["notified"] = "soon", "yesterday"
+			d["watch"].([]any)[0].(map[string]any)["notified"] = "n/a"
+		}, []string{"possible in some stacks · data from the scan Safe", "for Acme check"}, []string{"CISA due", "alerted on", "—"}},
+		{"stack without name", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["stacks"] = []any{
+				map[string]any{"id": "st9", "uploaded": "2099-12-30T09:00:00+00:00"}, map[string]any{"name": " "}, "st-bad"}
+			d["act"].([]any)[0].(map[string]any)["stacks"] = []any{"bad", map[string]any{}}
+		}, []string{"In st9 (scan of Dec 30) and 4 more at"}, []string{"In (scan", "st9 (scan of Dec 30),", "st-bad"}},
+		{"row without head", func(d map[string]any) {
+			w := d["watch"].([]any)[0].(map[string]any)
+			delete(w, "id")
+			delete(w, "sev")
+			w["title"] = "Auth bypass"
+		}, []string{"you follow. Auth bypass for Acme · alerted"}, nil},
 		{"same day", func(d map[string]any) {
 			d["oldest_analysis"], d["newest_analysis"] = "2099-12-30T01:00:00+00:00", "2099-12-30T23:00:00+00:00"
 		}, []string{"from the scan of Dec 30 (1 day ago)"}, []string{"oldest,"}},
@@ -303,6 +339,12 @@ func TestTodayBranches(t *testing.T) {
 			for _, w := range c.want {
 				if !strings.Contains(f, w) {
 					t.Errorf("missing %q in\n%s", w, out)
+				}
+			}
+			for _, ln := range strings.Split(out, "\n") {
+				if ln != "" && strings.TrimSpace(ln) == "" {
+					t.Errorf("a line of only spaces in\n%q", out)
+					break
 				}
 			}
 			for _, n := range c.not {
@@ -406,6 +448,85 @@ func TestTodayEmptyAccount(t *testing.T) {
 	}
 }
 
+// The empty-account text stands in for the panel only when the panel would render nothing: any
+// one section with something in it (even with `stacks` empty) keeps the onboarding text out.
+func TestTodayEmptyGuardSeesEverySection(t *testing.T) {
+	full := todayDoc()
+	only := map[string]func(d map[string]any){
+		"act":         func(d map[string]any) { d["act"] = full["act"] },
+		"week":        func(d map[string]any) { d["week"] = full["week"] },
+		"watch":       func(d map[string]any) { d["watch"] = full["watch"] },
+		"watch_count": func(d map[string]any) { d["watch_count"] = 3 },
+		"failed":      func(d map[string]any) { d["failed"] = []any{map[string]any{"name": "billing"}} },
+		"act_more":    func(d map[string]any) { d["act_more"] = 4 },
+		"week_more":   func(d map[string]any) { d["week_more"] = 2 },
+		"watch_more":  func(d map[string]any) { d["watch_more"] = 2 },
+		"rest":        func(d map[string]any) { d["counts"] = map[string]any{"rest": map[string]any{"low": 1}} },
+	}
+	for name, edit := range only {
+		t.Run(name, func(t *testing.T) {
+			d := map[string]any{"generated": "2099-12-31T14:05:00+00:00", "stacks": []any{}, "watch": []any{},
+				"watch_count": 0, "failed": []any{}, "counts": map[string]any{}, "act": []any{}, "week": []any{}, "watch_days": 7}
+			edit(d)
+			hits := 0
+			out, err := runToday(t, todayServer(t, d, &hits), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(flat(out), "no stacks and follows nothing") {
+				t.Errorf("only %s: shown as an empty account:\n%s", name, out)
+			}
+		})
+	}
+}
+
+// The «Act today» figure, its section's header and what the section lists are one number: the
+// rows printed plus the "N more", whatever counts.act says. Nothing urgent is claimed only when
+// that number is 0. Each case disagrees with counts.act on purpose (the first one is the old
+// «Act today (2)» over «Nothing urgent today»), so going back to counts for either fails here.
+func TestTodayCountsMatchTheList(t *testing.T) {
+	figRe, headRe := regexp.MustCompile(`Act today (\d+) ·`), regexp.MustCompile(`Act today \((\d+)\)`)
+	wFigRe := regexp.MustCompile(`Watchlist alerts \((\d+)\)`)
+	cases := []struct {
+		name          string
+		edit          func(d map[string]any)
+		listed, watch int
+	}{
+		{"counts say 2, list empty", func(d map[string]any) { d["act"], d["act_more"] = []any{}, 0 }, 0, 1},
+		{"counts say 0, two rows", func(d map[string]any) { d["counts"].(map[string]any)["act"], d["act_more"] = 0, 0 }, 2, 1},
+		{"only the N more", func(d map[string]any) { d["act"] = []any{} }, 4, 1},
+		{"malformed rows are not listed", func(d map[string]any) {
+			d["act"], d["act_more"] = []any{"CVE-2099-9999", 42}, 0
+			d["watch"] = append(d["watch"].([]any), "x")
+			d["counts"].(map[string]any)["watch"] = 5
+		}, 0, 1},
+		{"watch more", func(d map[string]any) { d["watch"], d["watch_more"] = []any{}, 3 }, 6, 3},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := todayDoc()
+			c.edit(d)
+			hits := 0
+			out, err := runToday(t, todayServer(t, d, &hits), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := flat(out)
+			want := strconv.Itoa(c.listed)
+			fig, head := figRe.FindStringSubmatch(f), headRe.FindStringSubmatch(f)
+			if fig == nil || head == nil || fig[1] != want || head[1] != want {
+				t.Errorf("figure %v and header %v, want both %s:\n%s", fig, head, want, out)
+			}
+			if none := strings.Contains(f, "Nothing urgent today"); none != (c.listed == 0) {
+				t.Errorf("«Nothing urgent today» shown=%v with %d listed:\n%s", none, c.listed, out)
+			}
+			if w := wFigRe.FindStringSubmatch(f); w == nil || w[1] != strconv.Itoa(c.watch) {
+				t.Errorf("watchlist header %v, want %d:\n%s", w, c.watch, out)
+			}
+		})
+	}
+}
+
 func TestTodayNeedsKeyAndJSON(t *testing.T) {
 	hits := 0
 	base := todayServer(t, todayDoc(), &hits)
@@ -461,5 +582,115 @@ func TestUntrustedToday(t *testing.T) {
 	top := d["week"].([]any)[0].(map[string]any)["top"].(map[string]any)
 	if _, ok := top["title"]; ok || top["untrusted"].(map[string]any)["title"] != "Bad\x1b[2J" || top["id"] != "CVE-2099-0002" {
 		t.Errorf("week top: %v", top)
+	}
+}
+
+var updateToday = flag.Bool("update", false, "rewrite testdata/today.golden.json")
+
+// jsonPath reads the JSONPath subset the README uses for `vulnfox today --json`: $ followed by
+// .key steps, where key[*] walks every element of an array. Like JSONPath, an element without
+// the key yields nothing (act rows without a title have no untrusted); a key that is there with
+// the wrong type fails the test.
+func jsonPath(t *testing.T, v any, path string) []any {
+	t.Helper()
+	cur := []any{v}
+	for _, step := range strings.Split(strings.TrimPrefix(path, "$."), ".") {
+		key, all := strings.CutSuffix(step, "[*]")
+		var next []any
+		for _, c := range cur {
+			m, ok := c.(map[string]any)
+			if !ok {
+				t.Fatalf("%s: %q is not under an object (%T)", path, key, c)
+			}
+			x, ok := m[key]
+			if !ok {
+				continue
+			}
+			if !all {
+				next = append(next, x)
+				continue
+			}
+			arr, ok := x.([]any)
+			if !ok {
+				t.Fatalf("%s: %q is not an array (%T)", path, key, x)
+			}
+			next = append(next, arr...)
+		}
+		cur = next
+	}
+	return cur
+}
+
+// TestTodayJSONGolden pins the contract the README documents in «### Today»: the JSONPath routes
+// of the finding titles, no bare title left next to them, the rest of the answer as the server
+// sent it (testdata/today.golden.json; regenerate with `go test ./internal/cli -run
+// TestTodayJSONGolden -update` and review the diff), and, when a stack did not load, the partial
+// warning written before the body (on stderr, so stdout parses as JSON).
+func TestTodayJSONGolden(t *testing.T) {
+	d := todayDoc()
+	d["failed"] = []any{map[string]any{"id": "st3", "name": "billing"}}
+	d["watch"].([]any)[0].(map[string]any)["title"] = map[string]any{"en": "Auth bypass in acme-router", "es": "Salteo de autenticación en acme-router"}
+	d["week"].([]any)[0].(map[string]any)["top"] = map[string]any{"id": "CVE-2099-0002", "known": true, "sev": "critical",
+		"cvss": 9.1, "why": []any{"critical"}, "title": map[string]any{"en": "Path traversal in widget", "es": "Path traversal en widget"}}
+	hits := 0
+	base := todayServer(t, d, &hits)
+
+	// stdout and stderr into one buffer, in the order they are written.
+	var both, stdout bytes.Buffer
+	e := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "VULNFOX_API": base, "LANG": "en_US.UTF-8", "VULNFOX_KEY": testKey}
+	root := NewRoot(Env{Stdin: strings.NewReader(""), Stdout: io.MultiWriter(&both, &stdout), Stderr: &both,
+		Getenv: func(k string) string { return e[k] }})
+	root.SetArgs([]string{"today", "--json"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 {
+		t.Fatalf("want one GET /v1/today, got %d requests", hits)
+	}
+	warn := "Partial results: we couldn't load the findings of billing."
+	if w, body := strings.Index(both.String(), warn), strings.Index(both.String(), "{"); w < 0 || w > body {
+		t.Errorf("the partial warning must come before the body:\n%s", both.String())
+	}
+	if strings.Contains(stdout.String(), "Partial results") {
+		t.Errorf("the warning leaked into stdout:\n%s", stdout.String())
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout.String())
+	}
+	for path, want := range map[string][]string{
+		"$.act[*].untrusted.title":      {"Remote code execution in acme-lib"}, // act[0] (malicious) has no title
+		"$.watch[*].untrusted.title":    {"Auth bypass in acme-router"},
+		"$.week[*].top.untrusted.title": {"Path traversal in widget"},
+	} {
+		var en []string
+		for _, title := range jsonPath(t, got, path) {
+			en = append(en, title.(map[string]any)["en"].(string))
+		}
+		if strings.Join(en, "|") != strings.Join(want, "|") {
+			t.Errorf("%s: got %q, want %q", path, en, want)
+		}
+		// Where the title used to be, nothing is left.
+		if bare := jsonPath(t, got, strings.TrimSuffix(path, ".untrusted.title")+".title"); len(bare) > 0 {
+			t.Errorf("%s: bare titles left: %v", path, bare)
+		}
+	}
+	if got["failed"].([]any)[0].(map[string]any)["name"] != "billing" {
+		t.Errorf("failed is not in the body: %v", got["failed"])
+	}
+
+	gp := filepath.Join("testdata", "today.golden.json")
+	if *updateToday {
+		if err := os.WriteFile(gp, stdout.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(gp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stdout.Bytes(), want) {
+		t.Errorf("--json differs from %s:\n got %s\nwant %s", gp, stdout.String(), want)
 	}
 }

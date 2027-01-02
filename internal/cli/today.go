@@ -44,20 +44,31 @@ func (a *app) today() error {
 		return a.explain(err)
 	}
 	if a.json {
+		// Same rule as the panel: a partial result says so before anything else. On stderr, so
+		// stdout stays the JSON answer (whose `failed` lists the same stacks), like the
+		// truncation warning of the list commands.
+		if failed := list(d, "failed"); len(failed) > 0 {
+			fmt.Fprintln(a.env.Stderr, partialText(a.lang, failed))
+		}
 		return a.raw(untrustedToday(d))
 	}
 	l, p, w := a.lang, a.painter(), a.wrapWidth()
-	stacks, watch := list(d, "stacks"), list(d, "watch")
+	stacks := list(d, "stacks")
 	watchCount := intOf(d, "watch_count")
 	// A stack whose findings failed to load is not an empty account: checking `failed` here too
 	// keeps a partial result from ever reading as "you have nothing" (TestTodayPartialNeverNothing).
 	failed := list(d, "failed")
-	if len(stacks) == 0 && len(watch) == 0 && watchCount == 0 && len(failed) == 0 {
+	if todayEmpty(d) {
 		a.printf("%s\n\n%s\n%s\n", p.Bold(ui.T(l, "td.title")), wrap(ui.T(l, "td.empty"), w), wrapBlock(ui.T(l, "td.empty_how"), w))
 		a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
 		return nil
 	}
 	counts := obj(d, "counts")
+	// The act and watch counts are what those sections list (the rows the panel prints plus the
+	// "N more at" the web shows), never counts.act/counts.watch: two sources could disagree and
+	// print «Act today (2)» over «Nothing urgent today» (TestTodayCountsMatchTheList).
+	act, watchRows := rows(d, "act"), rows(d, "watch")
+	actN, watchN := len(act)+intOf(d, "act_more"), len(watchRows)+intOf(d, "watch_more")
 	a.printf("%s\n%s\n", p.Bold(ui.T(l, "td.title")), p.Dim(wrap(ui.T(l, "td.note"), w)))
 
 	// Partial results go first: below them, an empty list does not mean "nothing".
@@ -104,40 +115,35 @@ func (a *app) today() error {
 		}
 	}
 
-	// Figures: only the backend's counts.
+	// Figures: the backend's counts, except «Act today», which is the same number as its section.
 	a.printf("\n%s\n", packLine([]string{
-		fmt.Sprintf("%s %d", ui.T(l, "td.fig_act"), intOf(counts, "act")),
+		fmt.Sprintf("%s %d", ui.T(l, "td.fig_act"), actN),
 		fmt.Sprintf("%s %d", ui.T(l, "td.fig_kev"), intOf(counts, "kev")),
 		fmt.Sprintf("%s %d", ui.T(l, "td.fig_changed"), intOf(counts, "changed")),
 		fmt.Sprintf("%s %d", ui.T(l, "td.fig_week"), intOf(counts, "week")),
 	}, " · ", w, "", ""))
 
 	// Act today.
-	act := list(d, "act")
-	if len(stacks) > 0 || len(act) > 0 || len(failed) > 0 {
-		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.act_h")+fmt.Sprintf(" (%d)", intOf(counts, "act"))), p.Dim(wrap(ui.T(l, "td.act_help"), w)))
-		if len(act) == 0 {
+	if len(stacks) > 0 || actN > 0 || len(failed) > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.act_h")+fmt.Sprintf(" (%d)", actN)), p.Dim(wrap(ui.T(l, "td.act_help"), w)))
+		if actN == 0 {
 			key := "td.act_none"
 			if len(failed) > 0 {
 				key = "td.act_none_partial"
 			}
 			a.printf("%s\n", hang(ui.T(l, key), w, "  ", "  "))
 		}
-		for _, r := range act {
-			if m, ok := r.(map[string]any); ok {
-				a.todayRow(m, false)
-			}
+		for _, m := range act {
+			a.todayRow(m, false)
 		}
 		a.more(l, intOf(d, "act_more"))
 	}
 
 	// This week, by package.
-	if week := list(d, "week"); len(week) > 0 {
+	if week := rows(d, "week"); len(week) > 0 || intOf(d, "week_more") > 0 {
 		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.week_h")+fmt.Sprintf(" (%d)", intOf(counts, "week"))), p.Dim(wrap(ui.T(l, "td.week_help"), w)))
-		for _, r := range week {
-			if m, ok := r.(map[string]any); ok {
-				a.pkgRow(m)
-			}
+		for _, m := range week {
+			a.pkgRow(m)
 		}
 		a.more(l, intOf(d, "week_more"))
 	}
@@ -158,12 +164,10 @@ func (a *app) today() error {
 
 	// Watchlist: only what monitoring already alerted in the window.
 	days := intOf(d, "watch_days")
-	if len(watch) > 0 {
-		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.wbox_h")+fmt.Sprintf(" (%d)", intOf(counts, "watch"))), p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.wbox_help"), days), w)))
-		for _, r := range watch {
-			if m, ok := r.(map[string]any); ok {
-				a.todayRow(m, true)
-			}
+	if watchN > 0 {
+		a.printf("\n%s\n%s\n", p.Bold(ui.T(l, "td.wbox_h")+fmt.Sprintf(" (%d)", watchN)), p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.wbox_help"), days), w)))
+		for _, m := range watchRows {
+			a.todayRow(m, true)
 		}
 		a.more(l, intOf(d, "watch_more"))
 	} else if watchCount > 0 {
@@ -186,6 +190,44 @@ func (a *app) today() error {
 	}
 	a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
 	return nil
+}
+
+// rows is the list under k keeping only the entries the panel can print (objects).
+func rows(d map[string]any, k string) []map[string]any {
+	var out []map[string]any
+	for _, r := range list(d, k) {
+		if m, ok := r.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// todayEmpty says whether the answer has nothing the panel would render, so the onboarding text
+// can stand in for it. It looks at every section the panel prints (stacks, failed stacks, the
+// act/week/watch rows and their "N more", the watchlist size and the rest counts): an account
+// with a finding in `act` or `week` is never told it has nothing, even if `stacks` came back empty.
+func todayEmpty(d map[string]any) bool {
+	if len(list(d, "stacks")) > 0 || len(list(d, "failed")) > 0 {
+		return false
+	}
+	for _, k := range []string{"act", "week", "watch"} {
+		if len(rows(d, k)) > 0 {
+			return false
+		}
+	}
+	for _, k := range []string{"watch_count", "act_more", "week_more", "watch_more"} {
+		if intOf(d, k) > 0 {
+			return false
+		}
+	}
+	rest := obj(obj(d, "counts"), "rest")
+	for _, k := range []string{"medium", "low", "unknown"} {
+		if intOf(rest, k) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // untrustedToday moves the text that comes from advisories and AI (the finding titles) under
@@ -311,7 +353,11 @@ func (a *app) todayRow(r map[string]any, isWatch bool) {
 			head = append(head, p.Sev("critical", ui.T(l, "td.changed."+ks)))
 		}
 	}
-	a.printf("\n%s\n", packLine(head, " · ", w, "  ", "    "))
+	if len(head) > 0 {
+		a.printf("\n%s\n", packLine(head, " · ", w, "  ", "    "))
+	} else {
+		a.printf("\n")
+	}
 	if t := text(r["title"], l); t != "" {
 		a.printf("%s\n", hang(t, w, "    ", "    "))
 	}
@@ -331,14 +377,15 @@ func (a *app) todayRow(r map[string]any, isWatch bool) {
 			info = append(info, fmt.Sprintf("%s %d", ui.T(l, "td.possible"), n))
 		}
 	}
-	if truthy(r["kev"]) && str(r, "kev_due") != "" {
-		info = append(info, fmt.Sprintf(ui.T(l, "td.kev_due"), ddmm(parseTime(str(r, "kev_due")), l)))
+	// A date that doesn't parse is left out, not shown as "—".
+	if due := parseTime(str(r, "kev_due")); truthy(r["kev"]) && !due.IsZero() {
+		info = append(info, fmt.Sprintf(ui.T(l, "td.kev_due"), ddmm(due, l)))
 	}
 	if truthy(r["stale"]) {
 		info = append(info, ui.T(l, "td.row_stale"))
 	}
-	if n := str(r, "notified"); n != "" {
-		info = append(info, ui.T(l, "td.alerted_on")+" "+ddmm(parseTime(n), l))
+	if n := parseTime(str(r, "notified")); !n.IsZero() {
+		info = append(info, ui.T(l, "td.alerted_on")+" "+ddmm(n, l))
 	}
 	if len(info) > 0 {
 		a.printf("%s\n", packLine(info, " · ", w, "    ", "      "))
@@ -401,8 +448,8 @@ func (a *app) pkgRow(r map[string]any) {
 		line += " · " + ui.T(l, "td.row_stale")
 	}
 	a.printf("%s\n", hang(line, w, "    ", "      "))
-	fixes := strs(list(r, "fixes"))
-	switch fix := ui.Clean(str(r, "fix")); {
+	fixes, fix := strs(list(r, "fixes")), ui.Clean(str(r, "fix"))
+	switch {
 	case fix != "":
 		a.printf("    %s %s\n", ui.T(l, "td.safe"), p.Bold(fix))
 		if u := ui.Clean(str(r, "upgrade")); u != "" {
@@ -413,7 +460,7 @@ func (a *app) pkgRow(r map[string]any) {
 	default:
 		a.printf("    %s\n", ui.T(l, "td.no_fix"))
 	}
-	if n := intOf(r, "unfixed"); n > 0 && (str(r, "fix") != "" || len(fixes) > 0) {
+	if n := intOf(r, "unfixed"); n > 0 && (fix != "" || len(fixes) > 0) {
 		a.printf("    %s\n", p.Dim(plural(l, "td.unfixed", n)))
 	}
 	a.where(list(r, "stacks"))
@@ -425,20 +472,30 @@ func (a *app) where(stacks []any) {
 		return
 	}
 	l, p := a.lang, a.painter()
-	var ms []map[string]any
+	// Each stack by its name, or its id when the name is missing (like partialText); one with
+	// neither, or an entry that is not an object, is skipped, and with none left there is no line.
+	var names, dates []string
 	for _, s := range stacks {
-		if m, ok := s.(map[string]any); ok {
-			ms = append(ms, m)
+		m, _ := s.(map[string]any)
+		n := ui.Clean(str(m, "name"))
+		if n == "" {
+			n = ui.Clean(str(m, "id"))
+		}
+		if n != "" {
+			names = append(names, n)
+			dates = append(dates, fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)))
 		}
 	}
-	parts := make([]string, 0, len(ms))
-	for i, m := range ms {
-		part := fmt.Sprintf("%s (%s)", ui.Clean(str(m, "name")),
-			fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)))
+	if len(names) == 0 {
+		return
+	}
+	parts := make([]string, 0, len(names))
+	for i, n := range names {
+		part := fmt.Sprintf("%s (%s)", n, dates[i])
 		if i == 0 {
 			part = ui.T(l, "td.in_stacks") + " " + part
 		}
-		if i < len(ms)-1 {
+		if i < len(names)-1 {
 			part += ","
 		}
 		parts = append(parts, p.Dim(part))
@@ -451,10 +508,12 @@ func intOf(m map[string]any, k string) int {
 	return int(f)
 }
 
+// strs keeps the strings of l, cleaned; one that cleans to nothing (only spaces or control
+// characters) is dropped, so it neither prints an empty item nor counts as a listed one.
 func strs(l []any) []string {
 	out := make([]string, 0, len(l))
 	for _, v := range l {
-		if s, ok := v.(string); ok && s != "" {
+		if s, _ := v.(string); ui.Clean(s) != "" {
 			out = append(out, ui.Clean(s))
 		}
 	}
