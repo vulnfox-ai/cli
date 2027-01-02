@@ -92,6 +92,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
+| `vulnfox today [--json]` | What affects you today: your stacks and watchlist by real priority, like «Today» in `/app/` (see [Today](#today)) |
 | `vulnfox incident [--hot\|--recent] [--kind X] [--search words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
@@ -276,6 +277,59 @@ vulnfox webhook verify --secret "$SECRET" --id msg_… --timestamp 1764590400 \
 Every alert from your stacks and watchlist is POSTed as JSON as it happens. Signatures follow
 [Standard Webhooks](https://www.standardwebhooks.com), so its libraries verify them too.
 `verify` checks a captured delivery locally, to debug your receiver.
+
+### Today
+
+```sh
+vulnfox today         # what affects your stacks and watchlist today, by real priority
+vulnfox today --json  # the GET /v1/today answer, finding titles under `untrusted`
+```
+
+The «Today» panel of `/app/` in the terminal, from the same backend. The header separates the two
+kinds of data, because it matters: threat data (KEV, EPSS, CVSS) is today's, while **installed
+versions and fixes come from each stack's scan**, whose date is printed. If you already upgraded,
+upload the file again with `vulnfox stack upload`. Then: what to act on today, finding by finding;
+this week's work grouped by package, with the version that fixes everything that has a fix; the
+rest as counts; and what your watchlist alerted recently. If a stack's findings could not be
+loaded, it warns that the results are partial first and never shows the rest as clean.
+
+The section names mirror the «Today» panel of `/app/`, and what goes in each section (the
+priority rules, the time windows, the row limits) is decided by the backend, not the CLI, so this
+page does not repeat them. The authoritative description is `GET /v1/today` in the
+[API spec](https://api.vulnfox.ai/v1/openapi.json).
+
+`--json` prints that answer with one change: finding titles come from advisories and AI, so they
+travel under `untrusted` like in every other `--json`. In JSONPath they are at
+`$.act[*].untrusted.title`, `$.watch[*].untrusted.title` and `$.week[*].top.untrusted.title`; each
+title is an object with `en` and `es`, or `null`. `week` nests one level deeper because each of its
+rows groups several findings of one package (`count` is how many; `ids` lists only the first ones
+by priority, as many as the backend decides): `top` is not an array but an object inside each row
+with that package's main finding (`id`, `known`, `title`, `sev`, `cvss`, `why`), and only its title
+goes under `untrusted`. `known` says whether the CVE is in VulnFox's database (it has a page on the
+site; it is not KEV membership), and `why` lists the reasons for its priority as keys like `kev`.
+Everything else is as the spec describes. Truncated:
+
+```json
+{
+  "act": [
+    {"id": "CVE-…", "name": "acme-lib", "version": "2.0.0", "sev": "critical", "fixes": ["2.0.5"], "…": "…",
+     "untrusted": {"title": {"en": "…", "es": "…"}}}
+  ],
+  "week": [
+    {"name": "widget", "version": "1.2.0", "count": 3, "ids": ["CVE-…", "CVE-…", "CVE-…"], "fix": "1.4.0", "…": "…",
+     "top": {"id": "CVE-…", "known": true, "sev": "critical", "cvss": 9.1, "why": ["…"],
+             "untrusted": {"title": {"en": "…", "es": "…"}}}}
+  ],
+  "watch": [
+    {"id": "CVE-…", "sev": "high", "notified": "…", "…": "…",
+     "untrusted": {"title": {"en": "…", "es": "…"}}}
+  ]
+}
+```
+
+It needs a key (there is no anonymous version: it is about your account). An empty account gets
+how to upload a lockfile or try `vulnfox scan` without saving anything. It does not scan or save
+anything and counts as one request.
 
 ### Incidents
 
