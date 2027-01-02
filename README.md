@@ -153,13 +153,17 @@ vulnfox today --json  # the raw GET /v1/today answer
 ```
 
 The «Today» panel of `/app/` in the terminal, from the same backend. The header separates the two
-kinds of data, because it matters: **KEV, EPSS and CVSS are today's data**; **installed versions
-and fixes come from each stack's scan** (its date is printed, `DD/MM` in Spanish). If you already
-upgraded, upload the file again with `vulnfox stack upload`. Then: *Act today* (malicious
-packages, KEV, critical or high without authentication and with high EPSS), *This week* by
-package (the safe version that fixes everything that has a fix), the rest as counts, and what
-your watchlist alerted in the last 7 days. If a stack's findings could not be loaded, it says
-*Partial results* first and never shows the rest as clean.
+kinds of data, because it matters: threat data (KEV, EPSS, CVSS) is today's, while **installed
+versions and fixes come from each stack's scan**, whose date is printed. If you already upgraded,
+upload the file again with `vulnfox stack upload`. Then: what to act on today, finding by finding;
+this week's work grouped by package, with the version that fixes everything that has a fix; the
+rest as counts; and what your watchlist alerted recently. If a stack's findings could not be
+loaded, it warns that the results are partial first and never shows the rest as clean.
+
+The section names mirror the «Today» panel of `/app/`, and what goes in each section (the
+priority rules, the time windows, the row limits) is decided by the backend, not the CLI, so this
+page does not repeat them. The authoritative description is `GET /today` in the
+[API spec](https://api.vulnfox.ai/v1/openapi.json).
 
 It needs a key (there is no anonymous version: it is about your account). An empty account gets
 how to upload a lockfile or try `vulnfox scan` without saving anything. It does not scan or save
