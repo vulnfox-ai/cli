@@ -52,7 +52,7 @@ func (a *app) today() error {
 	// A stack whose findings failed to load is not an empty account: checking `failed` here too
 	// keeps a partial result from ever reading as "you have nothing" (TestTodayPartialNeverNothing).
 	failed := list(d, "failed")
-	if len(stacks) == 0 && len(watch) == 0 && watchCount == 0 && len(failed) == 0 {
+	if todayEmpty(d) {
 		a.printf("%s\n\n%s\n%s\n", p.Bold(ui.T(l, "td.title")), wrap(ui.T(l, "td.empty"), w), wrapBlock(ui.T(l, "td.empty_how"), w))
 		a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
 		return nil
@@ -186,6 +186,30 @@ func (a *app) today() error {
 	}
 	a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
 	return nil
+}
+
+// todayEmpty says whether the answer has nothing the panel would render, so the onboarding text
+// can stand in for it. It looks at every section the panel prints (stacks, failed stacks, the
+// act/week/watch rows and their "N more", the watchlist size and the rest counts): an account
+// with a finding in `act` or `week` is never told it has nothing, even if `stacks` came back empty.
+func todayEmpty(d map[string]any) bool {
+	for _, k := range []string{"stacks", "failed", "act", "week", "watch"} {
+		if len(list(d, k)) > 0 {
+			return false
+		}
+	}
+	for _, k := range []string{"watch_count", "act_more", "week_more", "watch_more"} {
+		if intOf(d, k) > 0 {
+			return false
+		}
+	}
+	rest := obj(obj(d, "counts"), "rest")
+	for _, k := range []string{"medium", "low", "unknown"} {
+		if intOf(rest, k) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // untrustedToday moves the text that comes from advisories and AI (the finding titles) under

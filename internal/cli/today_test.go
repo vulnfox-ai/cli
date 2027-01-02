@@ -406,6 +406,38 @@ func TestTodayEmptyAccount(t *testing.T) {
 	}
 }
 
+// The empty-account text stands in for the panel only when the panel would render nothing: any
+// one section with something in it (even with `stacks` empty) keeps the onboarding text out.
+func TestTodayEmptyGuardSeesEverySection(t *testing.T) {
+	full := todayDoc()
+	only := map[string]func(d map[string]any){
+		"act":         func(d map[string]any) { d["act"] = full["act"] },
+		"week":        func(d map[string]any) { d["week"] = full["week"] },
+		"watch":       func(d map[string]any) { d["watch"] = full["watch"] },
+		"watch_count": func(d map[string]any) { d["watch_count"] = 3 },
+		"failed":      func(d map[string]any) { d["failed"] = []any{map[string]any{"name": "billing"}} },
+		"act_more":    func(d map[string]any) { d["act_more"] = 4 },
+		"week_more":   func(d map[string]any) { d["week_more"] = 2 },
+		"watch_more":  func(d map[string]any) { d["watch_more"] = 2 },
+		"rest":        func(d map[string]any) { d["counts"] = map[string]any{"rest": map[string]any{"low": 1}} },
+	}
+	for name, edit := range only {
+		t.Run(name, func(t *testing.T) {
+			d := map[string]any{"generated": "2099-12-31T14:05:00+00:00", "stacks": []any{}, "watch": []any{},
+				"watch_count": 0, "failed": []any{}, "counts": map[string]any{}, "act": []any{}, "week": []any{}, "watch_days": 7}
+			edit(d)
+			hits := 0
+			out, err := runToday(t, todayServer(t, d, &hits), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(flat(out), "no stacks and follows nothing") {
+				t.Errorf("only %s: shown as an empty account:\n%s", name, out)
+			}
+		})
+	}
+}
+
 func TestTodayNeedsKeyAndJSON(t *testing.T) {
 	hits := 0
 	base := todayServer(t, todayDoc(), &hits)
