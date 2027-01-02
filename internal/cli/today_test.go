@@ -410,4 +410,32 @@ func TestTodayNeedsKeyAndJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil || got["oldest_analysis"] != "2099-12-28T10:00:00+00:00" {
 		t.Fatalf("--json is not the raw answer: %v\n%s", err, out)
 	}
+	// Finding titles (advisories, AI) travel under "untrusted", never at the top of a row.
+	act := got["act"].([]any)[1].(map[string]any)
+	if _, ok := act["title"]; ok {
+		t.Errorf("act row keeps a bare title: %v", act)
+	}
+	if un, _ := act["untrusted"].(map[string]any); un == nil || un["title"].(map[string]any)["en"] != "Remote code execution in acme-lib" {
+		t.Errorf("act title not under untrusted: %v", act)
+	}
+	if _, ok := got["act"].([]any)[0].(map[string]any)["untrusted"]; ok {
+		t.Errorf("a row without title gets an untrusted envelope")
+	}
+}
+
+// untrustedToday covers the three places a finding title can come: act, watch (even null) and
+// the top finding of a week row.
+func TestUntrustedToday(t *testing.T) {
+	d := todayDoc()
+	d["watch"].([]any)[0].(map[string]any)["title"] = nil
+	d["week"].([]any)[0].(map[string]any)["top"] = map[string]any{"id": "CVE-2099-0002", "title": "Bad\x1b[2J"}
+	untrustedToday(d)
+	watch := d["watch"].([]any)[0].(map[string]any)
+	if _, ok := watch["title"]; ok || watch["untrusted"].(map[string]any)["title"] != nil {
+		t.Errorf("watch row: %v", watch)
+	}
+	top := d["week"].([]any)[0].(map[string]any)["top"].(map[string]any)
+	if _, ok := top["title"]; ok || top["untrusted"].(map[string]any)["title"] != "Bad\x1b[2J" || top["id"] != "CVE-2099-0002" {
+		t.Errorf("week top: %v", top)
+	}
 }

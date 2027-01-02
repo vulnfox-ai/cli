@@ -26,7 +26,9 @@ func (a *app) todayCmd() *cobra.Command {
 			"priority (malicious packages, KEV, EPSS, severity, no authentication).\n\n" +
 			"KEV, EPSS and CVSS are today's data; installed versions and fixes come from each stack's scan (the date is " +
 			"printed at the top). If you already upgraded, upload the file again with `vulnfox stack upload`.\n\n" +
-			"It does not scan or save anything, and counts as one request against your key's quota.",
+			"It does not scan or save anything, and counts as one request against your key's quota.\n\n" +
+			"--json prints the GET /v1/today answer with one change: finding titles come from advisories and AI, so " +
+			"they are moved under \"untrusted\" (untrusted.title on act and watch rows, top.untrusted.title on week rows).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return a.today() },
 	}
@@ -42,7 +44,7 @@ func (a *app) today() error {
 		return a.explain(err)
 	}
 	if a.json {
-		return a.raw(d)
+		return a.raw(untrustedToday(d))
 	}
 	l, p, w := a.lang, a.painter(), a.wrapWidth()
 	stacks, watch := list(d, "stacks"), list(d, "watch")
@@ -184,6 +186,34 @@ func (a *app) today() error {
 	}
 	a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
 	return nil
+}
+
+// untrustedToday moves the text that comes from advisories and AI (the finding titles) under
+// "untrusted", like every other --json in the CLI (README, "Text from external sources"), so a consumer that trusts
+// the rest of the answer does not trust those: title on act and watch rows, top.title on week
+// rows. The rest is the GET /v1/today answer as is. d is changed in place.
+func untrustedToday(d map[string]any) map[string]any {
+	wrap := func(m map[string]any) {
+		if t, ok := m["title"]; ok {
+			delete(m, "title")
+			m["untrusted"] = map[string]any{"title": t}
+		}
+	}
+	for _, sec := range []string{"act", "watch"} {
+		for _, r := range list(d, sec) {
+			if m, ok := r.(map[string]any); ok {
+				wrap(m)
+			}
+		}
+	}
+	for _, r := range list(d, "week") {
+		if m, ok := r.(map[string]any); ok {
+			if top, ok := m["top"].(map[string]any); ok {
+				wrap(top)
+			}
+		}
+	}
+	return d
 }
 
 // panelURL is the «Today» panel on the site, in language l.
