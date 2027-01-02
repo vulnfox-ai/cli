@@ -149,7 +149,7 @@ external sources and AI: in `--json` they are under `untrusted`.
 
 ```sh
 vulnfox today         # what affects your stacks and watchlist today, by real priority
-vulnfox today --json  # the raw GET /v1/today answer
+vulnfox today --json  # the GET /v1/today answer, finding titles under `untrusted`
 ```
 
 The «Today» panel of `/app/` in the terminal, from the same backend. The header separates the two
@@ -162,8 +162,12 @@ loaded, it warns that the results are partial first and never shows the rest as 
 
 The section names mirror the «Today» panel of `/app/`, and what goes in each section (the
 priority rules, the time windows, the row limits) is decided by the backend, not the CLI, so this
-page does not repeat them. The authoritative description is `GET /today` in the
+page does not repeat them. The authoritative description is `GET /v1/today` in the
 [API spec](https://api.vulnfox.ai/v1/openapi.json).
+
+`--json` prints that answer with one change: finding titles come from advisories and AI, so they
+travel under `untrusted` like in every other `--json` (`untrusted.title` on the rows of `act` and
+`watch`, `top.untrusted.title` on the rows of `week`). Everything else is as the spec describes.
 
 It needs a key (there is no anonymous version: it is about your account). An empty account gets
 how to upload a lockfile or try `vulnfox scan` without saving anything. It does not scan or save
