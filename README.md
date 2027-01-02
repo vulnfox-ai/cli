@@ -92,7 +92,7 @@ A spent request limit (`60 per minute`, `5000 per day`) is reported the same way
 | `vulnfox social [--window 24h\|7d\|30d]` | CVEs trending on social media (Bluesky), like the site's Trending page |
 | `vulnfox watch [add\|rm] <key>` | Your watchlist (`vendor:fortinet`, `product:fortinet/fortios --versions 7.2`, `cve:CVE-…`, `kw:openssh`) |
 | `vulnfox stack [upload\|show\|rm]` | Stacks VulnFox monitors and alerts you about |
-| `vulnfox today` | What affects you today: your stacks and watchlist by real priority, like «Today» in `/app/` (see *Today*) |
+| `vulnfox today [--json]` | What affects you today: your stacks and watchlist by real priority, like «Today» in `/app/` (see [Today](#today)) |
 | `vulnfox incident [--hot\|--recent] [--kind X] [--search words]` | Incidents and hacks from the news (last 30 days), or one with `vulnfox incident <id>` |
 | `vulnfox scan [dir\|file…] [--fail-on high]` | Find and check the dependency files of a repository (or given files, SBOMs, `--purl`s) without saving anything |
 | `vulnfox scan --image <ref> [--ignore-unfixed]` | Check a container image (OS and language packages) |
@@ -302,9 +302,12 @@ page does not repeat them. The authoritative description is `GET /v1/today` in t
 travel under `untrusted` like in every other `--json`. In JSONPath they are at
 `$.act[*].untrusted.title`, `$.watch[*].untrusted.title` and `$.week[*].top.untrusted.title`; each
 title is an object with `en` and `es`, or `null`. `week` nests one level deeper because each of its
-rows groups several findings of one package: `top` is not an array but an object inside each row
+rows groups several findings of one package (`count` is how many; `ids` lists only the first ones
+by priority, as many as the backend decides): `top` is not an array but an object inside each row
 with that package's main finding (`id`, `known`, `title`, `sev`, `cvss`, `why`), and only its title
-goes under `untrusted`. Everything else is as the spec describes. Truncated:
+goes under `untrusted`. `known` says whether the CVE is in VulnFox's database (it has a page on the
+site; it is not KEV membership), and `why` lists the reasons for its priority as keys like `kev`.
+Everything else is as the spec describes. Truncated:
 
 ```json
 {
@@ -313,7 +316,7 @@ goes under `untrusted`. Everything else is as the spec describes. Truncated:
      "untrusted": {"title": {"en": "…", "es": "…"}}}
   ],
   "week": [
-    {"name": "widget", "version": "1.2.0", "count": 3, "ids": ["CVE-…", "CVE-…"], "fix": "1.4.0", "…": "…",
+    {"name": "widget", "version": "1.2.0", "count": 3, "ids": ["CVE-…", "CVE-…", "CVE-…"], "fix": "1.4.0", "…": "…",
      "top": {"id": "CVE-…", "known": true, "sev": "critical", "cvss": 9.1, "why": ["…"],
              "untrusted": {"title": {"en": "…", "es": "…"}}}}
   ],
