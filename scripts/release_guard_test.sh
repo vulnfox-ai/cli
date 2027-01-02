@@ -78,7 +78,7 @@ run_guard() {
   env -i PATH="$PATH" HOME="$HOME" GH="$work/gh" FAKE="$work/fake" NOTES_DIR="$work/notes" \
     VERSION="${VERSION:-0.6.0}" SHA="${SHA:-$SHA_OK}" GITHUB_REPOSITORY=vulnfox-ai/cli \
     GITHUB_EVENT_NAME="${EVENT:-workflow_dispatch}" GITHUB_REF="${REF:-refs/heads/main}" \
-    GITHUB_SHA="${RUN_SHA:-$SHA_OK}" GITHUB_ACTOR_ID="${ACTOR:-4028336}" OWNER_ACTOR_ID=4028336 \
+    GITHUB_SHA="${RUN_SHA:-$SHA_OK}" GITHUB_ACTOR_ID="${ACTOR:-4028336}" RELEASE_ACTOR_IDS="${IDS-4028336 335604065}" \
     GITHUB_ACTOR=owner GITHUB_TRIGGERING_ACTOR="${TRIGGER:-owner}" \
     REQUIRED_CHECKS="${REQ:-$CHECKS}" CI_WORKFLOW=.github/workflows/ci.yml bash "$guard"
 }
@@ -110,7 +110,15 @@ reset; EVENT=push no "push event" "only workflow_dispatch"
 reset; EVENT=pull_request no "pull_request event" "only workflow_dispatch"
 reset; REF=refs/heads/feature no "other branch" "dispatch it from main"
 reset; REF=refs/tags/v0.6.0 no "a tag ref" "dispatch it from main"
-reset; ACTOR=123 no "not the owner" "only the owner"
+reset; ACTOR=123 no "not the owner" "actor id 123 is not in RELEASE_ACTOR_IDS"
+reset; ACTOR=335604065 ok "the release bot in the allowlist"
+reset; ACTOR=335604065 IDS=4028336 no "the bot when only the owner is allowed" "actor id 335604065 is not in RELEASE_ACTOR_IDS"
+reset; ACTOR=402833 no "a prefix of an allowed id" "actor id 402833 is not in RELEASE_ACTOR_IDS"
+reset; ACTOR=335604065 IDS=$'4028336\n335604065' ok "allowlist one id per line"
+reset; IDS= no "empty allowlist" "RELEASE_ACTOR_IDS is empty"
+reset; IDS='  ' no "blank allowlist" "RELEASE_ACTOR_IDS is empty"
+reset; IDS='4028336 pablokbs' no "a login in the allowlist" "must be numeric actor ids (got 'pablokbs')"
+reset; IDS='4028336 -1' no "a negative id in the allowlist" "must be numeric actor ids (got '-1')"
 reset; TRIGGER=someone no "re-run by someone else" "only the owner can run or re-run"
 reset; RUN_SHA=$SHA_OLD no "run on another commit" "main moved"
 reset; echo "{\"sha\":\"$SHA_OLD\"}" >"$work/fake/head.json"; no "not the head of main" "is not the head of main"

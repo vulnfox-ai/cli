@@ -117,7 +117,8 @@ func equalPerms(got map[string]string, want map[string]string) bool {
 var shaPin = regexp.MustCompile(`^[^@\s]+@[0-9a-f]{40}$`)
 
 // Every workflow: pinned actions, no dangerous triggers, no attacker-controlled
-// expressions inside shell scripts, no job with write access outside the release draft job.
+// expressions inside shell scripts, no job with write access outside the release draft and
+// publish jobs.
 func TestAllWorkflowsBaseline(t *testing.T) {
 	dangerous := []string{"pull_request_target", "workflow_run", "release", "create", "delete",
 		"issue_comment", "repository_dispatch", "schedule"}
@@ -151,8 +152,8 @@ func TestAllWorkflowsBaseline(t *testing.T) {
 			jp := perms(t, j.Permissions)
 			for scope, p := range jp {
 				if p == "write" || p == "write-all" {
-					if name != "release.yml" || jn != "draft" {
-						t.Errorf("%s/%s: %s: write only allowed in release.yml draft", name, jn, scope)
+					if name != "release.yml" || (jn != "draft" && jn != "publish") {
+						t.Errorf("%s/%s: %s: write only allowed in release.yml draft and publish", name, jn, scope)
 					}
 				}
 			}
@@ -237,12 +238,16 @@ func TestReleaseWorkflow(t *testing.T) {
 		// actions: read lets the guard read the ci.yml run on the PR head (CI runs only on PRs).
 		"verify": {"contents": "read", "checks": "read", "pull-requests": "read", "actions": "read"},
 		"build":  {"contents": "read"},
-		// The draft job runs the guard again after the approval, so it needs the same reads.
+		// The draft job runs the guard again before writing, so it needs the same reads.
 		"draft": {"contents": "write", "id-token": "write", "attestations": "write",
 			"checks": "read", "pull-requests": "read", "actions": "read"},
+		// The publish job runs the guard again after the approval; it only publishes the draft.
+		"publish": {"contents": "write", "checks": "read", "pull-requests": "read", "actions": "read"},
+		// verify-release reads the release and its provenance, like anyone can.
+		"verify-release": {"contents": "read", "attestations": "read"},
 	}
 	if len(wf.Jobs) != len(want) {
-		t.Errorf("release.yml: want jobs verify, build, draft; got %d jobs", len(wf.Jobs))
+		t.Errorf("release.yml: want jobs verify, build, draft, publish, verify-release; got %d jobs", len(wf.Jobs))
 	}
 	for jn, wp := range want {
 		j, ok := wf.Jobs[jn]
@@ -261,8 +266,14 @@ func TestReleaseWorkflow(t *testing.T) {
 	}
 
 	env := wfEnv(t, path)
-	if !regexp.MustCompile(`^"?[0-9]+"?$`).MatchString(strings.TrimSpace(fmtAny(env["OWNER_ACTOR_ID"]))) {
-		t.Error("release.yml: OWNER_ACTOR_ID must be a numeric actor id (not a login)")
+	ids := strings.Fields(fmtAny(env["RELEASE_ACTOR_IDS"]))
+	if len(ids) == 0 {
+		t.Error("release.yml: RELEASE_ACTOR_IDS must list at least one actor id")
+	}
+	for _, id := range ids {
+		if !regexp.MustCompile(`^[0-9]+$`).MatchString(id) {
+			t.Errorf("release.yml: RELEASE_ACTOR_IDS must be numeric actor ids (not logins), got %q", id)
+		}
 	}
 	// The guard proves CI through this workflow's pull_request run on the PR head.
 	if fmtAny(env["CI_WORKFLOW"]) != ".github/workflows/ci.yml" {
@@ -319,11 +330,12 @@ func TestReleaseWorkflow(t *testing.T) {
 	if strings.TrimSpace(draft.If) != "inputs.publish" {
 		t.Errorf("release.yml/draft: must run only if inputs.publish, got %q", draft.If)
 	}
-	if fmtAny(draft.Environment) != "release" {
-		t.Errorf("release.yml/draft: must use environment release, got %v", draft.Environment)
+	// The approval is on publish, so the owner reviews an existing draft before approving.
+	if draft.Environment != nil {
+		t.Errorf("release.yml/draft: the environment belongs to publish, got %v", draft.Environment)
 	}
-	// After the approval and before anything is written: the guard again (main, PR, CI, tag),
-	// the same tag as verify, and no release or draft for the tag yet.
+	// Before anything is written: the guard again (main, PR, CI, tag), the same tag as verify,
+	// and no release or draft for the tag yet.
 	attest, created, recheck := false, false, false
 	for _, s := range draft.Steps {
 		if strings.Contains(s.Run, "scripts/release_guard.sh") {
@@ -353,9 +365,9 @@ func TestReleaseWorkflow(t *testing.T) {
 				t.Error("release.yml/draft: must check that the draft targets the verified SHA")
 			}
 		}
-		for _, bad := range []string{"gh release edit", "gh release delete", "--draft=false", "git push", "git tag"} {
+		for _, bad := range []string{"gh release edit", "gh release delete", "draft=false", "git push", "git tag"} {
 			if strings.Contains(s.Run, bad) {
-				t.Errorf("release.yml/draft: %q not allowed (the owner publishes by hand)", bad)
+				t.Errorf("release.yml/draft: %q not allowed (only the publish job publishes)", bad)
 			}
 		}
 	}
@@ -364,6 +376,71 @@ func TestReleaseWorkflow(t *testing.T) {
 	}
 	if !attest || !created {
 		t.Error("release.yml/draft: needs provenance attestation and a draft release")
+	}
+
+	publish := wf.Jobs["publish"]
+	if !needs(publish, "verify") || !needs(publish, "build") || !needs(publish, "draft") {
+		t.Error("release.yml/publish: must need verify, build and draft")
+	}
+	if strings.TrimSpace(publish.If) != "inputs.publish" {
+		t.Errorf("release.yml/publish: must run only if inputs.publish, got %q", publish.If)
+	}
+	if fmtAny(publish.Environment) != "release" {
+		t.Errorf("release.yml/publish: must use environment release, got %v", publish.Environment)
+	}
+	if _, ok := publish.Env["GH_TOKEN"]; ok {
+		t.Error("release.yml/publish: no job-wide token; the publishing token is set in the publish step only")
+	}
+	// After the approval: the guard again before publishing, then publish exactly this run's
+	// draft, with the files this run built.
+	recheck, publishSteps := false, 0
+	for _, s := range publish.Steps {
+		if strings.Contains(s.Run, "scripts/release_guard.sh") {
+			if publishSteps > 0 {
+				t.Error("release.yml/publish: the guard must run again before publishing")
+			}
+			recheck = true
+			if s.Env["GITHUB_ACTOR_ID"] == "" || s.Env["VERSION"] == "" || s.Env["GH_TOKEN"] == "" {
+				t.Error("release.yml/publish: guard needs VERSION, GITHUB_ACTOR_ID and GH_TOKEN")
+			}
+			if !strings.Contains(s.Run, `test "$out" = "tag=$TAG"`) {
+				t.Error("release.yml/publish: the guard must confirm the same tag as verify")
+			}
+		}
+		if strings.Contains(s.Run, "draft=false") {
+			publishSteps++
+			if s.Env["GH_TOKEN"] == "" {
+				t.Error("release.yml/publish: the publish step sets the publishing token")
+			}
+			for _, must := range []string{`releases/$RELEASE_ID`, `"true $TAG $SHA"`, `test "$n" = 1`,
+				"scripts/release_check_dist.sh", "cmp dist/checksums.txt"} {
+				if !strings.Contains(s.Run, must) {
+					t.Errorf("release.yml/publish: publish step must check %q before publishing", must)
+				}
+			}
+		}
+		for _, bad := range []string{"gh release create", "gh release delete", "git push", "git tag"} {
+			if strings.Contains(s.Run, bad) {
+				t.Errorf("release.yml/publish: %q not allowed (it only publishes the reviewed draft)", bad)
+			}
+		}
+	}
+	if !recheck || publishSteps != 1 {
+		t.Error("release.yml/publish: needs the guard again, then exactly one publish step")
+	}
+
+	vr := wf.Jobs["verify-release"]
+	if !needs(vr, "publish") || strings.TrimSpace(vr.If) != "inputs.publish" {
+		t.Error("release.yml/verify-release: must need publish and run only if inputs.publish")
+	}
+	verified := false
+	for _, s := range vr.Steps {
+		if strings.Contains(s.Run, `scripts/release_verify.sh "$TAG" "$SHA"`) {
+			verified = true
+		}
+	}
+	if !verified {
+		t.Error("release.yml/verify-release: must run scripts/release_verify.sh on the tag and SHA")
 	}
 }
 
