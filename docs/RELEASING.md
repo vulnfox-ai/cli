@@ -99,8 +99,10 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
    everything again after the approval; if `main` moved, the tag appeared or the draft changed,
    it stops. Otherwise it publishes the draft: this creates the tag on the SHA, and immutable
    releases lock the tag and the files. Right after publishing it downloads the release once more
-   and fails the run if its `checksums.txt` is not the run's own (the draft could still be edited
-   between the last check and the publish); from then on the files cannot change. If `publish`
+   and fails the run if its `checksums.txt` is not the run's own or the tag (resolved to its
+   commit, following an annotated tag; `target_commitish` is not trusted, it can say `main`) is
+   not on the SHA (the draft could still be edited between the last check and the publish); from
+   then on the files cannot change. If `publish`
    fails after publishing (or the runner dies after it), a re-run stops at once with "already
    published by this run": do not re-run it, check the release with step 5. If the draft was
    deleted by hand meanwhile, the re-run stops with "draft ... no longer exists": dispatch a new
@@ -114,11 +116,11 @@ run and its four checks green); a wrong workflow path, a list shorter than the r
    | --- | --- | --- |
    | `0` | verified | nothing |
    | `1` | **mismatch**: wrong tag commit, draft, not immutable, files not matching `checksums.txt`, provenance missing for some files or not verifying | do not re-run; the release is bad (Rolling back) |
-   | `75` | **could not check**: GitHub API or network error, rate limit, provenance not visible yet; the job already retried it 3 times | nothing was found wrong; re-run the job (or the script) later. Not a reason for a new patch |
-   | `2` | **could not run here**: a missing tool (`git`, `gh`, `jq`), `gh` older than 2.67 or without `gh attestation verify`, no `gh` session (or an auth error later), a missing Sigstore trusted root, or bad usage. Checked before any network call | fix the environment and run again; not a verdict on the release |
+   | `75` | **could not check**: GitHub API or network error, rate limit, provenance not visible yet; the job already retried it 3 times over about 90 seconds, no longer | nothing was found wrong; re-run the job (or the script) later. Not a reason for a new patch |
+   | `2` | **could not run here**: a missing tool (`git`, `gh`, `jq`), `gh` older than 2.67 or without `gh attestation verify`, no `gh` session (or an auth error later), no permission (HTTP 401, or 403 that is not a rate limit, such as "Resource not accessible by integration"), a missing Sigstore trusted root, a `release_check_dist.sh` that could not run (its exit 2), or bad usage. Checked before any network call | fix the environment and run again; not a verdict on the release |
    | other | a bug in the job | fix it and re-run; not a verdict on the release |
 
-   `scripts/release_verify_test.sh` covers each exit code with a fake `gh` and `git` (28 cases,
+   `scripts/release_verify_test.sh` covers each exit code with a fake `gh` and `git` (43 cases,
    offline, run by `go test ./...`).
 
    Anyone can run the check again from outside (needs gh 2.67 or newer for `gh attestation`):
@@ -255,6 +257,16 @@ owner" policy. "Freeze tags" was never changed.
   between its check and the publish (if they changed there, the run is red and the release is
   bad: Rolling back). The title and notes are not checked again, so the owner reviews them in
   the draft before approving.
+- **Accepted risk: the `draft` job writes without anyone watching.** The environment (the owner's
+  approval) guards `publish`, so `draft` is the first job with `contents`, `id-token` and
+  `attestations: write`, and it runs with no human in the loop. With the bot in
+  `RELEASE_ACTOR_IDS`, a dispatch by the bot with `publish=true` creates the draft and signs build
+  provenance for its files on its own. Nothing is public (no tag, the draft is only visible with
+  write access, and the provenance is for files built by this workflow from a guarded commit),
+  but the draft **burns that version number** until the owner deletes it by hand (Rolling back,
+  "A bad draft"). Open alternative, not taken here because it changes what is attested and when
+  (part of the pending decision on who may dispatch a release): move `id-token` and
+  `attestations: write` to `publish`, so provenance is only signed after the approval.
 
 ## How people install it
 
@@ -309,5 +321,6 @@ git tag -d vX.Y.Z
   Then treat it as a bad published release: publish a new patch version and mark the old one as
   bad in its notes.
 - **`verify-release` said "could not verify" (exit 75):** nothing was found wrong; do not burn
-  the version. Re-run the job or the script later. If it still cannot check after an hour, find
-  out why (the job summary has the output) before deciding the release is bad.
+  the version. The job only retried for about 90 seconds: re-run the job or the script later.
+  If it still cannot check after an hour, find out why (the job summary has the output) before
+  deciding the release is bad.

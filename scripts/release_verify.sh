@@ -8,8 +8,9 @@
 #   0   verified.
 #   1   MISMATCH: the published release is not what it must be. Running again will not change
 #       that: treat the release as bad.
-#   2   could not run here: bad usage, a missing or too old tool, or no gh session. Not a
-#       verdict on the release: fix the environment and run again.
+#   2   could not run here: bad usage, a missing or too old tool, no gh session, or no
+#       permission (HTTP 401/403 that is not a rate limit). Not a verdict on the release: fix
+#       the environment and run again.
 #   75  could not check (GitHub API or network error, or the provenance is not visible yet).
 #       Nothing was found wrong: safe to run again later.
 set -euo pipefail
@@ -17,13 +18,14 @@ set -euo pipefail
 mismatch() { echo "MISMATCH: $*" >&2; exit 1; }
 env_fail() { echo "ENVIRONMENT (not a verdict on the release): $*" >&2; exit 2; }
 transient() { echo "TRANSIENT (safe to run again): $*" >&2; exit 75; }
-# A failed gh call is never a verdict by itself: a local problem (auth, missing subcommand,
-# trust root) exits 2, anything else (network, API) exits 75.
-env_errors='unknown command|not logged in|gh auth login|authentication|bad credentials|HTTP 401|trusted root'
+# A failed gh call is never a verdict by itself: a rate limit exits 75, a local or permission
+# problem (auth, 403, missing subcommand, trust root) exits 2, anything else (network, API) 75.
+# Order matters: GitHub answers a rate limit with 403 too, and that one is transient.
+rate_errors='rate limit|HTTP 429'
+env_errors='unknown command|not logged in|gh auth login|authentication|bad credentials|HTTP 401|HTTP 403|Resource not accessible|forbidden|trusted root'
 not_verdict() { # message output
-  if grep -Eiq "$env_errors" <<<"$2"; then
-    env_fail "$1: $2"
-  fi
+  grep -Eiq "$rate_errors" <<<"$2" && transient "$1: $2"
+  grep -Eiq "$env_errors" <<<"$2" && env_fail "$1: $2"
   transient "$1: $2"
 }
 
@@ -56,9 +58,14 @@ sha256() {
 }
 
 # 1. The tag points to the reviewed commit.
-refs="$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}" 2>&1)" ||
-  transient "git ls-remote failed for $repo: $refs"
-remote="$(awk '{ print $1 }' <<<"$refs" | tail -n 1)"
+# stderr apart: a git warning must never be parsed as the tag's commit. An annotated tag has a
+# peeled line (refs/tags/vX.Y.Z^{}) with the commit; a lightweight tag only the plain one.
+refs="$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}" 2>"$err")" ||
+  transient "git ls-remote failed for $repo: $(cat "$err")"
+remote="$(awk -v t="refs/tags/$tag" '$2 == t "^{}" { peeled = $1 } $2 == t { plain = $1 }
+  END { print (peeled != "" ? peeled : plain) }' <<<"$refs")"
+[[ -z "$remote" || "$remote" =~ ^[0-9a-f]{40}$ ]] ||
+  transient "could not parse git ls-remote for $tag (got '$remote'): not a verdict"
 if [[ -z "$remote" ]]; then
   # No tag. If the release is there, the tag will never appear: that is a broken release.
   if gh api "repos/$repo/releases/tags/$tag" >/dev/null 2>"$err"; then
@@ -88,8 +95,14 @@ tmp="$work/dist"
 mkdir "$tmp"
 out="$(gh release download "$tag" --repo "$repo" --dir "$tmp" 2>&1)" ||
   not_verdict "could not download the files of $tag" "$out"
-bash "$root/scripts/release_check_dist.sh" "$tmp" "${tag#v}" ||
-  mismatch "the files of $tag do not match its checksums.txt (see above)"
+# release_check_dist.sh: 1 is wrong contents, 2 (or anything else) is "could not check here".
+rc=0
+bash "$root/scripts/release_check_dist.sh" "$tmp" "${tag#v}" || rc=$?
+case "$rc" in
+  0) ;;
+  1) mismatch "the files of $tag do not match its checksums.txt (see above)" ;;
+  *) env_fail "release_check_dist.sh could not check the files of $tag (exit $rc, see above)" ;;
+esac
 
 # The draft job attests all seven files in one step, so they become visible together: none
 # visible is "not yet" (transient), some visible and some not is a mismatch.
@@ -116,6 +129,9 @@ for f in "${files[@]}"; do
     --signer-workflow "$repo/.github/workflows/release.yml" \
     --source-ref refs/heads/main --source-digest "$sha" --deny-self-hosted-runners 2>&1)"; then
     # Local problems and errors reaching GitHub or Sigstore are not a verdict on the file.
+    if grep -Eiq "$rate_errors" <<<"$out"; then
+      transient "gh attestation verify was rate limited for $(basename "$f"): $out"
+    fi
     if grep -Eiq "$env_errors" <<<"$out"; then
       env_fail "gh attestation verify could not run for $(basename "$f"): $out"
     fi

@@ -357,6 +357,9 @@ func TestReleaseWorkflow(t *testing.T) {
 			if !strings.Contains(s.Run, "--paginate --slurp") {
 				t.Error("release.yml/draft: the release list must be read from every page")
 			}
+			if !strings.Contains(s.Run, `[[ "$n" =~ ^[0-9]+$ ]] || {`) {
+				t.Error("release.yml/draft: the release count must be checked to be a number first")
+			}
 		}
 		if strings.HasPrefix(s.Uses, "actions/attest-build-provenance@") {
 			attest = true
@@ -422,7 +425,10 @@ func TestReleaseWorkflow(t *testing.T) {
 	for _, s := range publish.Steps {
 		// A re-run after this run published stops with its own error, before the guard would
 		// refuse the existing tag.
-		if strings.Contains(s.Run, `= "false $RELEASE_ID $TAG $SHA"`) {
+		if strings.Contains(s.Run, `= "false $RELEASE_ID $TAG"`) {
+			if strings.Contains(s.Run, ".target_commitish") {
+				t.Error("release.yml/publish: a published release is recognised by its id, not target_commitish (it can say main)")
+			}
 			if recheck || publishSteps > 0 {
 				t.Error("release.yml/publish: the already-published check must come before the guard")
 			}
@@ -460,7 +466,16 @@ func TestReleaseWorkflow(t *testing.T) {
 			}
 			// The draft can be edited between that check and the PATCH: check the published
 			// (now immutable) files again after it, and fail hard if they differ.
+			if i := strings.Index(s.Run, `[[ "$n" =~ ^[0-9]+$ ]] || {`); i < 0 || i > flip {
+				t.Error("release.yml/publish: the release count must be checked to be a number first")
+			}
 			after := s.Run[flip:]
+			// After publishing the tag is resolved to its commit (annotated tags followed);
+			// target_commitish can say "main" on a published release.
+			if !strings.Contains(after, `scripts/release_tag_commit.sh "$GITHUB_REPOSITORY" "$TAG"`) ||
+				!strings.Contains(after, `[[ "$commit" != "$SHA" ]]`) || strings.Contains(after, ".target_commitish") {
+				t.Error("release.yml/publish: after publishing, compare the tag's commit with SHA, not target_commitish")
+			}
 			// A download or lookup error after the publish still says the release is public.
 			if !strings.Contains(after, `if ! gh release download "$TAG"`) || !strings.Contains(after, "could not be re-verified") {
 				t.Error("release.yml/publish: the download and lookup after publishing must fail with their own message")

@@ -20,6 +20,8 @@ cat >"$work/bin/git" <<'EOF'
 [[ "$1" == ls-remote ]] || { echo "fake git: only ls-remote" >&2; exit 2; }
 [[ -f "$FAKE/lsremote.fail" ]] && { echo "fatal: unable to access" >&2; exit 128; }
 cat "$FAKE/lsremote"
+[[ -f "$FAKE/lsremote.warn" ]] && echo "warning: redirecting to https://github.com/vulnfox-ai/cli.git/" >&2
+exit 0
 EOF
 
 cat >"$work/bin/gh" <<'EOF'
@@ -32,11 +34,19 @@ case "$1" in
     echo ghs_fake ;;
   api)
     [[ -f "$FAKE/api.auth" ]] && { echo "gh: To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
+    [[ -f "$FAKE/api.403" ]] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
+    [[ -f "$FAKE/api.ratelimit" ]] && { echo "gh: API rate limit exceeded for installation ID 1. (HTTP 403)" >&2; exit 1; }
     case "$2" in
       */releases/tags/*)
         [[ -f "$FAKE/release.fail" ]] && { echo "gh: HTTP 502" >&2; exit 1; }
         [[ -f "$FAKE/release.404" ]] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
         cat "$FAKE/release.json" ;;
+      */git/ref/tags/*)
+        [[ -f "$FAKE/ref.json" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+        cat "$FAKE/ref.json" ;;
+      */git/tags/*)
+        [[ -f "$FAKE/tagobj.fail" ]] && { echo "gh: HTTP 502" >&2; exit 1; }
+        cat "$FAKE/tagobj.json" ;;
       */attestations/sha256:*)
         d="${2##*sha256:}"
         [[ -f "$FAKE/att.fail" ]] && { echo "gh: HTTP 503: Service Unavailable" >&2; exit 1; }
@@ -48,7 +58,9 @@ case "$1" in
     [[ "$2" == download ]] || exit 2
     [[ -f "$FAKE/download.fail" ]] && { echo "gh: HTTP 500" >&2; exit 1; }
     dir=""; while [[ $# -gt 0 ]]; do [[ "$1" == --dir ]] && dir="$2"; shift; done
-    cp "$FAKE"/dist/* "$dir"/ ;;
+    cp "$FAKE"/dist/* "$dir"/
+    [[ -f "$FAKE/unreadable" ]] && chmod 000 "$dir/vulnfox_0.6.0_linux_amd64.tar.gz"
+    true ;;
   attestation)
     if [[ " $* " == *" --help "* ]]; then
       [[ -f "$FAKE/noattest" ]] && { echo 'unknown command "attestation" for "gh"' >&2; exit 1; }
@@ -96,6 +108,9 @@ expect() { # want_code name [want_text]
 ARGS=("$TAG" "$SHA")
 
 reset; expect 0 "good release" "release v0.6.0 ok"
+reset; touch "$work/fake/lsremote.warn"; expect 0 "git warning on stderr" "release v0.6.0 ok"
+reset; printf '%s\trefs/tags/%s\n%s\trefs/tags/%s^{}\n' "$OTHER" "$TAG" "$SHA" "$TAG" >"$work/fake/lsremote"; expect 0 "annotated tag (peeled line wins)" "release v0.6.0 ok"
+reset; printf '%s\trefs/tags/%s^{}\n%s\trefs/tags/%s\n' "$SHA" "$TAG" "$OTHER" "$TAG" >"$work/fake/lsremote"; expect 0 "annotated tag, peeled line first" "release v0.6.0 ok"
 ARGS=(0.6.0 "$SHA"); reset; expect 2 "tag without v" "bad tag"
 ARGS=("$TAG"); reset; expect 2 "missing sha" "usage"
 ARGS=("$TAG" "$SHA")
@@ -107,6 +122,9 @@ reset; touch "$work/fake/noauth"; expect 2 "gh without a session" "gh has no ses
 reset; touch "$work/fake/api.auth"; expect 2 "auth error from an API call" "ENVIRONMENT"
 reset; echo 'unknown command "verify" for "gh attestation"' >"$work/fake/verify.out"; expect 2 "verify subcommand missing" "ENVIRONMENT"
 reset; echo "Error: failed to load trusted root" >"$work/fake/verify.out"; expect 2 "no trust root" "ENVIRONMENT"
+reset; touch "$work/fake/api.403"; expect 2 "permission denied (403)" "ENVIRONMENT"
+reset; echo "Error: HTTP 403: Resource not accessible by integration" >"$work/fake/verify.out"; expect 2 "verify without attestations: read" "ENVIRONMENT"
+reset; touch "$work/fake/unreadable"; expect 2 "release_check_dist.sh cannot read a file" "release_check_dist.sh could not check"
 reset; SYSPATH="$work/nojq"; expect 2 "jq not installed" "jq is not installed"; SYSPATH="$PATH"
 
 # Could not check: 75, safe to run again.
@@ -115,13 +133,16 @@ reset; : >"$work/fake/lsremote"; touch "$work/fake/release.404"; expect 75 "neit
 reset; : >"$work/fake/lsremote"; touch "$work/fake/release.fail"; expect 75 "no tag, release API 5xx" "could not be read"
 reset; touch "$work/fake/release.fail"; expect 75 "release API 5xx" "could not read release"
 reset; echo '<html>' >"$work/fake/release.json"; expect 75 "garbage from the API" "GitHub API"
+reset; touch "$work/fake/api.ratelimit"; expect 75 "rate limit answered with 403" "TRANSIENT"
+reset; echo "garbage refs/tags/v0.6.0" >"$work/fake/lsremote"; expect 75 "unparsable ls-remote" "could not parse"
 reset; touch "$work/fake/download.fail"; expect 75 "download fails" "could not download"
 reset; touch "$work/fake/att.fail"; expect 75 "attestations API 5xx" "could not read the provenance"
 reset; : >"$work/fake/attested"; expect 75 "no provenance visible yet" "no provenance visible"
 reset; echo "Error: HTTP 503 from tuf-repo-cdn.sigstore.dev" >"$work/fake/verify.out"; expect 75 "sigstore down" "could not reach"
-reset; echo "Error: rate limit exceeded" >"$work/fake/verify.out"; expect 75 "rate limited" "could not reach"
+reset; echo "Error: rate limit exceeded" >"$work/fake/verify.out"; expect 75 "rate limited" "rate limited"
 
 # Mismatch: 1, the release is bad.
+reset; printf '%s\trefs/tags/%s\n%s\trefs/tags/%s^{}\n' "$SHA" "$TAG" "$OTHER" "$TAG" >"$work/fake/lsremote"; expect 1 "annotated tag on another commit" "points to $OTHER"
 reset; printf '%s\trefs/tags/%s\n' "$OTHER" "$TAG" >"$work/fake/lsremote"; expect 1 "tag on another commit" "MISMATCH: tag v0.6.0 points to $OTHER"
 reset; : >"$work/fake/lsremote"; expect 1 "release without its tag" "does not exist on vulnfox-ai/cli although release"
 reset; echo '{"draft":true,"immutable":false}' >"$work/fake/release.json"; expect 1 "still a draft" "is a draft"
@@ -130,5 +151,23 @@ reset; echo tampered >"$work/fake/dist/vulnfox_0.6.0_linux_amd64.tar.gz"; expect
 reset; rm "$work/fake/dist/vulnfox_0.6.0_windows_arm64.zip"; expect 1 "file missing" "MISMATCH"
 reset; sed -i.bak 1d "$work/fake/attested"; expect 1 "one file without provenance" "while the other files"
 reset; echo "Error: verifying with issuer: signer workflow does not match" >"$work/fake/verify.out"; expect 1 "wrong signer" "does not verify"
+
+# scripts/release_tag_commit.sh (used by release.yml after publishing): follows annotated tags.
+TAGOBJ=3333333333333333333333333333333333333333
+tagcommit() { # want_code want_output name
+  local out rc=0
+  out="$(PATH="$work/bin:$SYSPATH" FAKE="$work/fake" bash "$root/scripts/release_tag_commit.sh" vulnfox-ai/cli "$TAG" 2>&1)" || rc=$?
+  if [[ "$rc" != "$1" ]] || ! grep -Fq -- "$2" <<<"$out"; then
+    echo "FAIL: release_tag_commit $3: exit $rc, want $1 with '$2'"; echo "$out"; exit 1
+  fi
+  pass=$((pass + 1))
+}
+reset; echo "{\"object\":{\"type\":\"commit\",\"sha\":\"$SHA\"}}" >"$work/fake/ref.json"; tagcommit 0 "$SHA" "lightweight tag"
+reset; echo "{\"object\":{\"type\":\"tag\",\"sha\":\"$TAGOBJ\"}}" >"$work/fake/ref.json"
+echo "{\"object\":{\"type\":\"commit\",\"sha\":\"$SHA\"}}" >"$work/fake/tagobj.json"; tagcommit 0 "$SHA" "annotated tag (not the tag object)"
+reset; tagcommit 3 "does not exist" "no tag"
+reset; echo "{\"object\":{\"type\":\"tag\",\"sha\":\"$TAGOBJ\"}}" >"$work/fake/ref.json"; touch "$work/fake/tagobj.fail"; tagcommit 1 "could not read tag object" "tag object API 5xx"
+reset; echo "{\"object\":{\"type\":\"tag\",\"sha\":\"$TAGOBJ\"}}" >"$work/fake/ref.json"; cp "$work/fake/ref.json" "$work/fake/tagobj.json"; tagcommit 1 "too many nested tags" "tag loop"
+reset; echo "{\"object\":{\"type\":\"tree\",\"sha\":\"$SHA\"}}" >"$work/fake/ref.json"; tagcommit 1 "not a commit" "tag on a tree"
 
 echo "release_verify: $pass cases passed"
