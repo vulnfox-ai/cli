@@ -323,6 +323,12 @@ func TestTodayBranches(t *testing.T) {
 				map[string]any{"name": "web", "uploaded": "n/a"},
 				map[string]any{"name": "api", "uploaded": "2099-12-28T09:00:00+00:00"}}
 		}, []string{"In web, api (scan of Dec 28)"}, []string{"(scan of —)", "web (", "()"}},
+		// Same criterion in «Your stacks»: the scan date is left out, the stack and its
+		// components stay. The api map is shared with the rows, so their where lines drop it too.
+		{"unparseable upload date in your stacks", func(d map[string]any) {
+			d["stacks"].([]any)[1].(map[string]any)["uploaded"] = "n/a"
+		}, []string{"st1 api · 0 components", "scan of Dec 30 ·"},
+			[]string{"scan of —", "· ·", "api (scan"}},
 		{"row without head", func(d map[string]any) {
 			w := d["watch"].([]any)[0].(map[string]any)
 			delete(w, "id")
