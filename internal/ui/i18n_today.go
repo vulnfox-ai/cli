@@ -27,6 +27,8 @@ func init() {
 		"td.day_ago":          "hace 1 día",
 		"td.days_ago":         "hace %d días",
 		"td.partial":          "Resultados parciales: no pudimos cargar los hallazgos de %s. Lo de abajo puede estar incompleto.",
+		"td.partial_n.one":    "Resultados parciales: no pudimos cargar los hallazgos de %d stack. Lo de abajo puede estar incompleto.",
+		"td.partial_n.many":   "Resultados parciales: no pudimos cargar los hallazgos de %d stacks. Lo de abajo puede estar incompleto.",
 		"td.fig_act":          "Actúa hoy",
 		"td.fig_kev":          "En el KEV",
 		"td.fig_changed":      "Cambiaron desde el análisis",
@@ -58,6 +60,7 @@ func init() {
 		"td.kev_due":          "plazo de CISA %s",
 		"td.stale":            "datos del análisis",
 		"td.possible":         "posible",
+		"td.possible_some":    "posible en algunos stacks",
 		"td.safe":             "Versión segura:",
 		"td.fixed_in":         "Corregida en",
 		"td.no_fix":           "Sin versión corregida informada",
@@ -67,7 +70,7 @@ func init() {
 		"td.pkg.one":          "%d hallazgo", "td.pkg.many": "%d hallazgos",
 		"td.unfixed.one": "%d sin versión corregida informada", "td.unfixed.many": "%d sin versión corregida informada",
 		"td.empty":     "Todavía no hay nada que mostrar: tu cuenta no tiene stacks ni seguimientos.",
-		"td.empty_how": "Sube un lockfile o SBOM y te avisamos cuando salga una CVE que lo afecte:\n  vulnfox stack upload package-lock.json\nPara revisar sin guardar nada: vulnfox scan\nSin lockfile, sigue fabricantes o productos: vulnfox watch add vendor:fortinet",
+		"td.empty_how": "Sube un lockfile o SBOM y te avisamos cuando salga una CVE que lo afecte:\n  vulnfox stack upload package-lock.json\nPara revisar sin guardar nada: vulnfox scan\nSin lockfile, sigue fabricantes o productos:\n  vulnfox watch add vendor:fortinet",
 		"td.web":       "En la web:",
 	})
 	add("en", map[string]string{
@@ -89,6 +92,8 @@ func init() {
 		"td.day_ago":          "1 day ago",
 		"td.days_ago":         "%d days ago",
 		"td.partial":          "Partial results: we couldn't load the findings of %s. What's below may be incomplete.",
+		"td.partial_n.one":    "Partial results: we couldn't load the findings of %d stack. What's below may be incomplete.",
+		"td.partial_n.many":   "Partial results: we couldn't load the findings of %d stacks. What's below may be incomplete.",
 		"td.fig_act":          "Act today",
 		"td.fig_kev":          "In KEV",
 		"td.fig_changed":      "Changed since the scan",
@@ -120,6 +125,7 @@ func init() {
 		"td.kev_due":          "CISA due %s",
 		"td.stale":            "data from the scan",
 		"td.possible":         "possible",
+		"td.possible_some":    "possible in some stacks",
 		"td.safe":             "Safe version:",
 		"td.fixed_in":         "Fixed in",
 		"td.no_fix":           "No fixed version reported",
@@ -129,7 +135,7 @@ func init() {
 		"td.pkg.one":          "%d finding", "td.pkg.many": "%d findings",
 		"td.unfixed.one": "%d without a reported fix", "td.unfixed.many": "%d without a reported fix",
 		"td.empty":     "Nothing to show yet: your account has no stacks and follows nothing.",
-		"td.empty_how": "Upload a lockfile or SBOM and we'll alert you when a CVE hits it:\n  vulnfox stack upload package-lock.json\nTo check without saving anything: vulnfox scan\nNo lockfile? Follow vendors or products: vulnfox watch add vendor:fortinet",
+		"td.empty_how": "Upload a lockfile or SBOM and we'll alert you when a CVE hits it:\n  vulnfox stack upload package-lock.json\nTo check without saving anything: vulnfox scan\nNo lockfile? Follow vendors or products:\n  vulnfox watch add vendor:fortinet",
 		"td.web":       "On the web:",
 	})
 }

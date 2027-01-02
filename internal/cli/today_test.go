@@ -70,16 +70,26 @@ func todayServer(t *testing.T, doc map[string]any, hits *int) string {
 
 func runToday(t *testing.T, base string, key bool, args ...string) (string, error) {
 	t.Helper()
+	return runTodayWidth(t, base, key, 0, args...)
+}
+
+// runTodayWidth is runToday on a terminal of the given columns (0 = the default width).
+func runTodayWidth(t *testing.T, base string, key bool, width int, args ...string) (string, error) {
+	t.Helper()
 	var out, errb bytes.Buffer
 	e := map[string]string{"XDG_CONFIG_HOME": t.TempDir(), "VULNFOX_API": base, "LANG": "en_US.UTF-8"}
 	if key {
 		e["VULNFOX_KEY"] = testKey
 	}
-	root := NewRoot(Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, Getenv: func(k string) string { return e[k] }})
+	root := NewRoot(Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errb, Width: width, Getenv: func(k string) string { return e[k] }})
 	root.SetArgs(append([]string{"today"}, args...))
 	err := root.Execute()
 	return out.String(), err
 }
+
+// flat joins the output's words with single spaces, so an assertion doesn't depend on where the
+// terminal width breaks a line.
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func TestTodayEnglish(t *testing.T) {
 	hits := 0
@@ -99,7 +109,7 @@ func TestTodayEnglish(t *testing.T) {
 		"Remove it and check the machine",
 		"KEV · Critical 9.8 · Ransomware · No authentication · CVE-2099-0001 · added to KEV after the scan",
 		"Remote code execution in acme-lib",
-		"acme-lib@2.0.0 · npm · possible · CISA due Jan 15 · data from the scan · alerted on Dec 31",
+		"acme-lib@2.0.0 · npm · possible in some stacks · CISA due Jan 15 · data from the scan · alerted on Dec 31",
 		"Safe version: 2.0.5",
 		"npm install acme-lib@2.0.5",
 		"In web [2J (scan of Dec 30), api (scan of Dec 28)",
@@ -114,10 +124,10 @@ func TestTodayEnglish(t *testing.T) {
 		"High 8.1 · CVE-2099-0009",
 		"for Acme · alerted on Dec 29",
 		"check whether you use it",
-		"st1  api · scan of Dec 28 · 0 components",
+		"st1 api · scan of Dec 28 · 0 components",
 		"/en/app/",
 	} {
-		if !strings.Contains(out, want) {
+		if !strings.Contains(flat(out), want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
@@ -151,7 +161,7 @@ func TestTodaySpanish(t *testing.T) {
 		"En web [2J (análisis del 30/12), api (análisis del 28/12)",
 		"/es/app/",
 	} {
-		if !strings.Contains(out, want) {
+		if !strings.Contains(flat(out), want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
@@ -174,8 +184,145 @@ func TestTodayPartialNeverNothing(t *testing.T) {
 	if strings.Index(out, "Partial results") > strings.Index(out, "Data freshness") {
 		t.Errorf("partial warning must go first:\n%s", out)
 	}
-	if strings.Contains(out, "Nothing urgent today") || !strings.Contains(out, "With partial results") {
+	if strings.Contains(out, "Nothing urgent today") || !strings.Contains(flat(out), "With partial results") {
 		t.Errorf("partial results shown as clean:\n%s", out)
+	}
+}
+
+// Every stack failed and nothing else came back: that is a partial result, not an empty account.
+func TestTodayPartialNotEmptyAccount(t *testing.T) {
+	d := map[string]any{"generated": "2099-12-31T14:05:00+00:00", "stacks": []any{}, "watch": []any{},
+		"watch_count": 0, "counts": map[string]any{}, "act": []any{}, "week": []any{}, "watch_days": 7,
+		"failed": []any{map[string]any{"id": "st3", "name": "billing"}}}
+	hits := 0
+	out, err := runToday(t, todayServer(t, d, &hits), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := flat(out)
+	for _, bad := range []string{"no stacks and follows nothing", "Nothing urgent today", "No stacks: you only see"} {
+		if strings.Contains(f, bad) {
+			t.Errorf("partial result shown as clean (%q):\n%s", bad, out)
+		}
+	}
+	for _, want := range []string{"Partial results: we couldn't load the findings of billing.", "With partial results"} {
+		if !strings.Contains(f, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}
+
+// TestTodayBranches covers the renderer's fallbacks with small synthetic documents: each case
+// changes todayDoc (or builds one) and lists what must and must not show.
+func TestTodayBranches(t *testing.T) {
+	cases := []struct {
+		name      string
+		edit      func(d map[string]any)
+		want, not []string
+	}{
+		{"watch quiet", func(d map[string]any) { d["watch"] = []any{} },
+			[]string{"Nothing new from what you follow in the last 7 days."}, []string{"Watchlist alerts"}},
+		{"watch only", func(d map[string]any) {
+			d["stacks"], d["act"], d["week"], d["failed"] = []any{}, []any{}, []any{}, []any{}
+			d["act_more"] = 0
+		}, []string{"Versions and fixes: —", "No stacks: you only see what your watchlist alerted.", "Watchlist alerts (1)"},
+			[]string{"Act today (", "Your stacks"}},
+		{"nothing urgent", func(d map[string]any) { d["act"], d["act_more"] = []any{}, 0 },
+			[]string{"Nothing urgent today"}, []string{"With partial results", "Partial results"}},
+		{"nothing urgent, partial", func(d map[string]any) {
+			d["act"], d["act_more"] = []any{}, 0
+			d["failed"] = []any{map[string]any{"id": "st3"}}
+		}, []string{"we couldn't load the findings of st3.", "With partial results"}, []string{"Nothing urgent today"}},
+		{"failed without name or id", func(d map[string]any) {
+			d["failed"] = []any{map[string]any{}, "st9", map[string]any{"name": " "}}
+		}, []string{"we couldn't load the findings of 3 stacks."}, []string{"findings of ."}},
+		{"fixed in, no ids", func(d map[string]any) {
+			w := d["week"].([]any)[0].(map[string]any)
+			w["fix"], w["fixes"], w["ids"], w["possible"] = "", []any{"1.3.0", "1.4.0"}, []any{}, "all"
+		}, []string{"3 findings · possible", "Fixed in 1.3.0 / 1.4.0"}, []string{"findings:", "and 3 more", "Safe version: 1.4.0"}},
+		{"possible all vs count", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["possible"] = "all"
+			d["week"].([]any)[0].(map[string]any)["possible"] = 2
+		}, []string{"acme-lib@2.0.0 · npm · possible · CISA", "and 1 more · possible 2"}, []string{"possible in some stacks"}},
+		{"possible as a count on a finding", func(d map[string]any) {
+			d["act"].([]any)[1].(map[string]any)["possible"] = 1
+		}, []string{"acme-lib@2.0.0 · npm · possible 1 · CISA"}, nil},
+		{"malformed rows and no generated", func(d map[string]any) {
+			delete(d, "generated")
+			d["act"] = append(d["act"].([]any), "CVE-2099-9999", 42)
+			d["week"] = append(d["week"].([]any), nil)
+			d["watch"] = append(d["watch"].([]any), "x")
+			d["stacks"] = append(d["stacks"].([]any), "st-bad")
+			d["act"].([]any)[0].(map[string]any)["stacks"] = []any{"bad", d["stacks"].([]any)[1]}
+		}, []string{"KEV, EPSS and CVSS: —", "MAL-2099-1", "widget@1.2.0", "where it was installed In api (scan of Dec 28) KEV"},
+			[]string{"00:00 UTC", "CVE-2099-9999", "ago)", "· scan of — ·", "In (scan"}},
+		{"scans a year apart", func(d map[string]any) {
+			d["oldest_analysis"], d["newest_analysis"] = "2098-12-30T09:00:00+00:00", "2099-12-30T09:00:00+00:00"
+		}, []string{"from the scan of Dec 30 to Dec 30 (oldest, 366 days ago)"}, nil},
+		{"same day", func(d map[string]any) {
+			d["oldest_analysis"], d["newest_analysis"] = "2099-12-30T01:00:00+00:00", "2099-12-30T23:00:00+00:00"
+		}, []string{"from the scan of Dec 30 (1 day ago)"}, []string{"oldest,"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := todayDoc()
+			c.edit(d)
+			hits := 0
+			out, err := runToday(t, todayServer(t, d, &hits), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := flat(out)
+			for _, w := range c.want {
+				if !strings.Contains(f, w) {
+					t.Errorf("missing %q in\n%s", w, out)
+				}
+			}
+			for _, n := range c.not {
+				if strings.Contains(f, n) {
+					t.Errorf("unexpected %q in\n%s", n, out)
+				}
+			}
+		})
+	}
+}
+
+// On a narrow terminal the long lines (flags, package info, stacks, the empty account's
+// commands) wrap between their parts instead of running past the width.
+func TestTodayNarrow(t *testing.T) {
+	d := todayDoc()
+	r := d["act"].([]any)[1].(map[string]any)
+	r["why"] = []any{"kev", "rw", "epss", "noauth"}
+	r["changed"] = []any{"kev", "sev"}
+	empty := map[string]any{"generated": "2099-12-31T14:05:00+00:00", "stacks": []any{}, "watch": []any{},
+		"watch_count": 0, "failed": []any{}, "counts": map[string]any{}, "act": []any{}, "week": []any{}}
+	for _, lang := range []string{"en", "es"} {
+		for name, doc := range map[string]map[string]any{"panel": d, "empty": empty} {
+			hits := 0
+			out, err := runTodayWidth(t, todayServer(t, doc, &hits), true, 60, "--lang", lang)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ln := range strings.Split(out, "\n") {
+				if strings.Contains(ln, "http") {
+					continue // a URL doesn't break
+				}
+				if n := len([]rune(ln)); n > 60 {
+					t.Errorf("%s/%s: line of %d columns:\n%s", lang, name, n, ln)
+				}
+			}
+		}
+	}
+	// Lines break between flags, never inside one; a broken line ends in the separator.
+	hits := 0
+	out, _ := runTodayWidth(t, todayServer(t, d, &hits), true, 60)
+	for _, flag := range []string{"No authentication", "added to KEV after the scan", "severity went up after the scan"} {
+		if !strings.Contains(out, flag) {
+			t.Errorf("flag %q split across lines:\n%s", flag, out)
+		}
+	}
+	if !strings.Contains(out, "KEV · Critical 9.8 · Ransomware · High EPSS ·\n    No authentication") {
+		t.Errorf("flags line does not break at a separator:\n%s", out)
 	}
 }
 
