@@ -116,12 +116,11 @@ func (a *app) today() error {
 	}
 
 	// Figures: the backend's counts, except «Act today», which is the same number as its section.
-	a.printf("\n%s\n", packLine([]string{
-		fmt.Sprintf("%s %d", ui.T(l, "td.fig_act"), actN),
-		fmt.Sprintf("%s %d", ui.T(l, "td.fig_kev"), intOf(counts, "kev")),
-		fmt.Sprintf("%s %d", ui.T(l, "td.fig_changed"), intOf(counts, "changed")),
-		fmt.Sprintf("%s %d", ui.T(l, "td.fig_week"), intOf(counts, "week")),
-	}, " · ", w, "", ""))
+	figs := []string{fmt.Sprintf("%s %d", ui.T(l, "td.fig_act"), actN)}
+	for _, k := range todayFigures {
+		figs = append(figs, fmt.Sprintf("%s %d", ui.T(l, "td.fig_"+k), intOf(counts, k)))
+	}
+	a.printf("\n%s\n", packLine(figs, " · ", w, "", ""))
 
 	// Act today.
 	if len(stacks) > 0 || actN > 0 || len(failed) > 0 {
@@ -150,13 +149,12 @@ func (a *app) today() error {
 
 	// The rest, only as numbers.
 	rest, parts := obj(counts, "rest"), []string{}
-	for _, k := range []string{"medium", "low"} {
-		if n := intOf(rest, k); n > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", n, strings.ToLower(ui.SevLabel(l, k))))
+	for _, k := range todayRestShown {
+		n := intOf(rest, k)
+		if n <= 0 {
+			continue
 		}
-	}
-	if n := intOf(rest, "unknown"); n > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s", n, ui.T(l, "td.rest_unknown")))
+		parts = append(parts, fmt.Sprintf("%d %s", n, restLabel(l, k)))
 	}
 	if len(parts) > 0 {
 		a.printf("\n%s\n", p.Dim(wrap(fmt.Sprintf(ui.T(l, "td.rest"), strings.Join(parts, " · ")), w)))
@@ -183,13 +181,49 @@ func (a *app) today() error {
 			}
 			a.printf("%s\n", packLine([]string{
 				ui.Clean(str(m, "id")) + "  " + ui.Clean(str(m, "name")),
-				fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(parseTime(str(m, "uploaded")), l)),
+				scanOf(l, m), // "" when the date does not parse: packLine skips it
 				plural(l, "td.components", intOf(m, "components")),
 			}, " · ", w, "  ", "    "))
 		}
 	}
 	a.printf("\n%s %s\n", p.Dim(ui.T(l, "td.web")), a.panelURL(l))
 	return nil
+}
+
+// The counts the panel prints as numbers. todayEmpty reads these same slices, so a new figure
+// or rest count is one edit here and the onboarding guard sees it too
+// (TestTodayEmptyGuardSeesEverySection).
+var (
+	// todayFigures are the counts keys of the figures line, after «Act today» (label td.fig_<key>).
+	todayFigures = []string{"kev", "changed", "week"}
+	// todayRestShown are the counts.rest keys the «rest» line prints, in this order.
+	todayRestShown = []string{"medium", "low", "unknown"}
+	// todayRestGuardOnly are counts.rest keys the rest line does not print but todayEmpty still
+	// counts: an answer whose only count is one of these is not an empty account. Kept apart from
+	// todayRestShown on purpose; moving one there would print it.
+	todayRestGuardOnly = []string{"possible"}
+)
+
+// restLabel is how the rest line names counts.rest[k]: its own td.rest_<key> when there is one
+// («with unknown severity», which is not the bare «unknown» of SevLabel), else the lowercase
+// severity label.
+func restLabel(l, k string) string {
+	// Has in l or in English, like T's own fallback: a text not yet translated prints in English.
+	key := "td.rest_" + k
+	if ui.Has(l, key) || ui.Has("en", key) {
+		return ui.T(l, key)
+	}
+	return strings.ToLower(ui.SevLabel(l, k))
+}
+
+// scanOf is a stack's «scan of 30/12», or "" when its upload date does not parse: the date is
+// left out, not printed as «scan of —» (the same criterion as kev_due and notified).
+func scanOf(l string, m map[string]any) string {
+	t := parseTime(str(m, "uploaded"))
+	if t.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(t, l))
 }
 
 // rows is the list under k keeping only the entries the panel can print (objects).
@@ -223,15 +257,17 @@ func todayEmpty(d map[string]any) bool {
 		}
 	}
 	counts := obj(d, "counts")
-	for _, k := range []string{"kev", "changed", "week"} {
+	for _, k := range todayFigures {
 		if intOf(counts, k) > 0 {
 			return false
 		}
 	}
 	rest := obj(counts, "rest")
-	for _, k := range []string{"medium", "low", "unknown", "possible"} {
-		if intOf(rest, k) > 0 {
-			return false
+	for _, keys := range [][]string{todayRestShown, todayRestGuardOnly} {
+		for _, k := range keys {
+			if intOf(rest, k) > 0 {
+				return false
+			}
 		}
 	}
 	return true
@@ -473,6 +509,13 @@ func (a *app) pkgRow(r map[string]any) {
 	a.where(list(r, "stacks"))
 }
 
+// stackRef is one stack of a where line: the name it is shown by and its «scan of …», or ""
+// when the upload date does not parse.
+type stackRef struct {
+	name string
+	date string
+}
+
 // where says which stacks have it and the date of each scan ("In api (scan of 30/12)").
 func (a *app) where(stacks []any) {
 	if len(stacks) == 0 {
@@ -481,7 +524,8 @@ func (a *app) where(stacks []any) {
 	l, p := a.lang, a.painter()
 	// Each stack by its name, or its id when the name is missing (like partialText); one with
 	// neither, or an entry that is not an object, is skipped, and with none left there is no line.
-	var names, dates []string
+	// A date that does not parse is left out with its parentheses, not printed as «(scan of —)».
+	var refs []stackRef
 	for _, s := range stacks {
 		m, _ := s.(map[string]any)
 		n := ui.Clean(str(m, "name"))
@@ -489,29 +533,22 @@ func (a *app) where(stacks []any) {
 			n = ui.Clean(str(m, "id"))
 		}
 		if n != "" {
-			// A date that does not parse is left out, not printed as «(scan of —)»: the same
-			// criterion as kev_due and notified. names and dates stay one-to-one ("" = no date).
-			date := ""
-			if t := parseTime(str(m, "uploaded")); !t.IsZero() {
-				date = fmt.Sprintf(ui.T(l, "td.scan_of"), ddmm(t, l))
-			}
-			names = append(names, n)
-			dates = append(dates, date)
+			refs = append(refs, stackRef{name: n, date: scanOf(l, m)})
 		}
 	}
-	if len(names) == 0 {
+	if len(refs) == 0 {
 		return
 	}
-	parts := make([]string, 0, len(names))
-	for i, n := range names {
-		part := n
-		if dates[i] != "" {
-			part = fmt.Sprintf("%s (%s)", n, dates[i])
+	parts := make([]string, 0, len(refs))
+	for i, r := range refs {
+		part := r.name
+		if r.date != "" {
+			part = fmt.Sprintf("%s (%s)", r.name, r.date)
 		}
 		if i == 0 {
 			part = ui.T(l, "td.in_stacks") + " " + part
 		}
-		if i < len(names)-1 {
+		if i < len(refs)-1 {
 			part += ","
 		}
 		parts = append(parts, p.Dim(part))
@@ -643,7 +680,9 @@ func visibleLen(s string) int {
 // first, the rest with cont; a broken line ends with sep trimmed on the right (" ·"), and that
 // counts toward w. A part that, once on a line of its own, leaves no room for that trailing
 // separator breaks without it; a part wider than the line gets a line of its own (the only
-// line that may pass w). Parts that take no column (empty, or only color codes) are skipped.
+// line that may pass w). Parts that take no column (empty, or only color codes) are skipped
+// with their separator: callers rely on it to pass "" for an optional part (scanOf), so
+// «a · · b» never prints.
 func packLine(parts []string, sep string, w int, first, cont string) string {
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
